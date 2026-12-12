@@ -1,0 +1,69 @@
+# Builds the MOTECH ENERGY Android app and publishes it as a GitHub Release.
+# The dashboard's "Get the App" page links to the latest release's MOTECH-ENERGY.apk.
+# Run it from Actions -> "Build Android app" -> Run workflow. Setup: MOBILE-APP.md
+name: Build Android app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      APP_VERSION_CODE: ${{ github.run_number }}
+      APP_VERSION_NAME: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npx cap sync android
+
+      - name: Prepare signing key (if configured)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/motech.keystore"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/motech.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            echo "No signing key configured: building a debug-signed APK (installable, but cannot be updated later by a differently signed build)."
+          fi
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_FILE" ]; then
+            ./gradlew --no-daemon assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/MOTECH-ENERGY.apk"
+          else
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/MOTECH-ENERGY.apk"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MOTECH-ENERGY-apk
+          path: ${{ runner.temp }}/MOTECH-ENERGY.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-v1.0.${{ github.run_number }}
+          name: MOTECH ENERGY app 1.0.${{ github.run_number }}
+          make_latest: true
+          files: ${{ runner.temp }}/MOTECH-ENERGY.apk
+          body: |
+            MOTECH ENERGY for Android. Download **MOTECH-ENERGY.apk**, open it and allow "Install unknown apps" if Android asks.
