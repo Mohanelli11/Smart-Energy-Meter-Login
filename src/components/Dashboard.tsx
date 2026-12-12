@@ -40,6 +40,7 @@ import { ADMIN_ROLES, hasRole, type NewAccountInput } from '../features/authenti
 import { DataLogger } from './DataLogger';
 import { DeviceLocations } from './DeviceLocations';
 import { GetTheApp } from './GetTheApp';
+import { AppDownloadPrompt } from './AppDownloadPrompt';
 import { isNativeApp } from '../native/platform';
 import {
   savePrepaidMeters,
@@ -349,6 +350,15 @@ export function Dashboard({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+  // Offer the app once per sign-in (the flag is cleared on logout).
+  const [showAppPrompt, setShowAppPrompt] = useState(() => {
+    if (isNativeApp()) return false;
+    try { return sessionStorage.getItem('motech_app_prompt') !== '1'; } catch { return true; }
+  });
+  const closeAppPrompt = () => {
+    setShowAppPrompt(false);
+    try { sessionStorage.setItem('motech_app_prompt', '1'); } catch { /* ignore */ }
+  };
   const [appBannerHidden, setAppBannerHidden] = useState(() => {
     try { return localStorage.getItem('motech_app_banner') === '1'; } catch { return false; }
   });
@@ -1370,7 +1380,7 @@ export function Dashboard({
               <HelpCircleIcon className="h-5 w-5" />
             </button>
             <button
-              onClick={onLogout}
+              onClick={() => { try { sessionStorage.removeItem('motech_app_prompt'); } catch { /* ignore */ } void onLogout(); }}
               className="inline-flex items-center px-3 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50">
               
               <LogOutIcon className="h-4 w-4 mr-1" />
@@ -1390,6 +1400,7 @@ export function Dashboard({
             className="min-h-[40px] px-2 text-sm text-green-800 hover:underline">Not now</button>
         </div>
         }
+        {showAppPrompt && <AppDownloadPrompt onClose={closeAppPrompt} onMore={() => { closeAppPrompt(); setActiveSection('get-app'); }} />}
         <main className="p-3 sm:p-6">{renderSection()}</main>
 
         {/* Copyright Footer */}
