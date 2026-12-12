@@ -18,6 +18,11 @@
     "server:test": "npm --prefix server test"
   },
   "dependencies": {
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/browser": "^7.0.5",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/splash-screen": "^7.0.5",
+    "@capacitor/status-bar": "^7.0.6",
     "@emotion/react": "^11.13.3",
     "axios": "^1.7.7",
     "leaflet": "1.9.4",
@@ -29,6 +34,10 @@
     "recharts": "^2.12.7"
   },
   "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
     "@testing-library/user-event": "^14.5.2",

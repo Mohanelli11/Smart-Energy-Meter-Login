@@ -20,7 +20,8 @@ import {
   BrainCircuitIcon,
   ServerIcon,
   GaugeIcon,
-  MapPinIcon } from
+  MapPinIcon,
+  SmartphoneIcon } from
 'lucide-react';
 import { StatsCard } from './StatsCard';
 import { MeterTable } from './MeterTable';
@@ -38,6 +39,8 @@ import { ApiManagement } from './ApiManagement'; // Added import
 import { ADMIN_ROLES, hasRole, type NewAccountInput } from '../features/authentication/types';
 import { DataLogger } from './DataLogger';
 import { DeviceLocations } from './DeviceLocations';
+import { GetTheApp } from './GetTheApp';
+import { isNativeApp } from '../native/platform';
 import {
   savePrepaidMeters,
   loadPrepaidMeters,
@@ -346,6 +349,9 @@ export function Dashboard({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+  const [appBannerHidden, setAppBannerHidden] = useState(() => {
+    try { return localStorage.getItem('motech_app_banner') === '1'; } catch { return false; }
+  });
   const [activeSection, setActiveSection] = useState(() => {
     const stored = sessionStorage.getItem('motech_activeSection');
     return stored || 'dashboard';
@@ -1106,6 +1112,8 @@ export function Dashboard({
             </p>
           </div>);
 
+      case 'get-app':
+        return <GetTheApp />;
       case 'settings':
         return (
           <div className="bg-white p-6 rounded-lg shadow">
@@ -1287,6 +1295,14 @@ export function Dashboard({
                 {!collapsed && <span className="ml-3">Data Logger</span>}
               </button>
             }
+            {!isNativeApp() &&
+            <button
+              onClick={() => setActiveSection('get-app')}
+              className={`w-full flex items-center p-3 rounded mb-2 hover:bg-blue-700 ${activeSection === 'get-app' ? 'bg-blue-700' : ''} ${collapsed ? 'justify-center' : ''}`}>
+              <SmartphoneIcon className="h-5 w-5" />
+              {!collapsed && <span className="ml-3">Get the App</span>}
+            </button>
+            }
             <button
               onClick={() => setActiveSection('settings')}
               className={`w-full flex items-center p-3 rounded mb-2 hover:bg-blue-700 ${activeSection === 'settings' ? 'bg-blue-700' : ''} ${collapsed ? 'justify-center' : ''}`}>
@@ -1332,6 +1348,8 @@ export function Dashboard({
             '3-Phase Data Logger' :
             activeSection === 'device-locations' ?
             'Device Locations' :
+            activeSection === 'get-app' ?
+            'Get the MOTECH ENERGY App' :
             activeSection.charAt(0).toUpperCase() +
             activeSection.slice(1).replace('-', ' ')}
           </h1>
@@ -1361,6 +1379,17 @@ export function Dashboard({
           </div>
         </header>
 
+        {!isNativeApp() && !appBannerHidden && activeSection !== 'get-app' &&
+        <div className="mx-3 sm:mx-6 mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-green-50 border border-green-200 p-3 text-green-900">
+          <SmartphoneIcon className="h-5 w-5 shrink-0" />
+          <span className="flex-1 min-w-[12rem] text-sm">Get the <strong>MOTECH ENERGY</strong> app for Android and iOS.</span>
+          <button onClick={() => setActiveSection('get-app')} className="min-h-[40px] rounded-md bg-green-600 px-4 text-sm font-semibold text-white hover:bg-green-700">Download</button>
+          <button
+            aria-label="Dismiss"
+            onClick={() => { setAppBannerHidden(true); try { localStorage.setItem('motech_app_banner', '1'); } catch { /* ignore */ } }}
+            className="min-h-[40px] px-2 text-sm text-green-800 hover:underline">Not now</button>
+        </div>
+        }
         <main className="p-3 sm:p-6">{renderSection()}</main>
 
         {/* Copyright Footer */}
