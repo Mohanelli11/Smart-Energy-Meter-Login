@@ -6,7 +6,7 @@ export function AppDownloadPrompt({ onClose, onMore }: { onClose: () => void; on
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const onIos = /iPhone|iPad|iPod/i.test(ua);
   return (
-    <div className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center bg-black/60 p-3" role="dialog" aria-modal="true" aria-label="Download the MOTECH ENERGY app">
+    <div className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center bg-black/60 p-3" role="dialog" aria-modal="true" aria-label="Download the MoTech Energy app">
       <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
         <button onClick={onClose} aria-label="Close" className="absolute right-3 top-3 min-h-[40px] min-w-[40px] rounded-full text-gray-500 hover:bg-gray-100">
           <XIcon className="mx-auto h-5 w-5" />
@@ -14,7 +14,7 @@ export function AppDownloadPrompt({ onClose, onMore }: { onClose: () => void; on
         <div className="flex items-center gap-4">
           <img src="/icon-192.png" alt="" className="h-16 w-16 rounded-2xl shadow" />
           <div>
-            <h2 className="text-lg font-bold text-gray-900">Get the MOTECH ENERGY app</h2>
+            <h2 className="text-lg font-bold text-gray-900">Get the MoTech Energy app</h2>
             <p className="text-sm text-gray-600">The full dashboard on your phone.</p>
           </div>
         </div>
