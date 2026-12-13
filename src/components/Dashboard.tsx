@@ -1359,7 +1359,7 @@ export function Dashboard({
             activeSection === 'device-locations' ?
             'Device Locations' :
             activeSection === 'get-app' ?
-            'Get the MOTECH ENERGY App' :
+            'Get the MoTech Energy App' :
             activeSection.charAt(0).toUpperCase() +
             activeSection.slice(1).replace('-', ' ')}
           </h1>
@@ -1392,7 +1392,7 @@ export function Dashboard({
         {!isNativeApp() && !appBannerHidden && activeSection !== 'get-app' &&
         <div className="mx-3 sm:mx-6 mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-green-50 border border-green-200 p-3 text-green-900">
           <SmartphoneIcon className="h-5 w-5 shrink-0" />
-          <span className="flex-1 min-w-[12rem] text-sm">Get the <strong>MOTECH ENERGY</strong> app for Android and iOS.</span>
+          <span className="flex-1 min-w-[12rem] text-sm">Get the <strong>MoTech Energy</strong> app for Android and iOS.</span>
           <button onClick={() => setActiveSection('get-app')} className="min-h-[40px] rounded-md bg-green-600 px-4 text-sm font-semibold text-white hover:bg-green-700">Download</button>
           <button
             aria-label="Dismiss"

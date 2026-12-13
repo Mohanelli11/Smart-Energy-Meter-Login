@@ -1,4 +1,4 @@
-# Builds the MOTECH ENERGY iOS app and uploads it to TestFlight / App Store Connect.
+# Builds the MoTech Energy iOS app and uploads it to TestFlight / App Store Connect.
 # Needs an Apple Developer Program account and the secrets listed in MOBILE-APP.md.
 # Run it from Actions -> "Build iOS app" -> Run workflow.
 name: Build iOS app

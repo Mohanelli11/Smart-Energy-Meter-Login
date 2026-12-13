@@ -1,4 +1,4 @@
-# Builds the MOTECH ENERGY Android app and publishes it as a GitHub Release.
+# Builds the MoTech Energy Android app and publishes it as a GitHub Release.
 # The dashboard's "Get the App" page links to the latest release's MOTECH-ENERGY.apk.
 # Run it from Actions -> "Build Android app" -> Run workflow. Setup: MOBILE-APP.md
 name: Build Android app
@@ -62,8 +62,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: app-v1.0.${{ github.run_number }}
-          name: MOTECH ENERGY app 1.0.${{ github.run_number }}
+          name: MoTech Energy app 1.0.${{ github.run_number }}
           make_latest: true
           files: ${{ runner.temp }}/MOTECH-ENERGY.apk
           body: |
-            MOTECH ENERGY for Android. Download **MOTECH-ENERGY.apk**, open it and allow "Install unknown apps" if Android asks.
+            MoTech Energy for Android. Download **MOTECH-ENERGY.apk**, open it and allow "Install unknown apps" if Android asks.

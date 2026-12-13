@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 /**
- * MOTECH ENERGY mobile app (Android + iOS).
+ * MoTech Energy mobile app (Android + iOS).
  *
  * The app is a native shell around the live dashboard, so every feature of the web dashboard is in
  * the app and stays in step with it: a dashboard update reaches every phone without a new install.
@@ -10,7 +10,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
  */
 const config: CapacitorConfig = {
   appId: 'com.motechenergyembedded.energy',
-  appName: 'MOTECH ENERGY',
+  appName: 'MoTech Energy',
   webDir: 'www', // only the offline fallback page lives here
   server: {
     url: 'https://dashboard.motechenergyembedded.com',

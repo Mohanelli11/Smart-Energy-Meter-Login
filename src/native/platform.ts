@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 
-/** True when running inside the MOTECH ENERGY Android/iOS app (not in a browser). */
+/** True when running inside the MoTech Energy Android/iOS app (not in a browser). */
 export const isNativeApp = (): boolean => {
   try {
     return Capacitor.isNativePlatform();
@@ -11,7 +11,7 @@ export const isNativeApp = (): boolean => {
 
 /** Where the signed-in user can get the app. Override per deployment with VITE_* variables. */
 export const APP_DOWNLOADS = {
-  name: 'MOTECH ENERGY',
+  name: 'MoTech Energy',
   androidApk:
     import.meta.env.VITE_ANDROID_APK_URL ||
     'https://github.com/Mohanelli11/smart-energy-meter-login/releases/latest/download/MOTECH-ENERGY.apk',

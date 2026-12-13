@@ -1,6 +1,6 @@
 import { APP_DOWNLOADS, isNativeApp } from '../native/platform';
 
-/** Download page for the MOTECH ENERGY mobile app. Only reachable after signing in. */
+/** Download page for the MoTech Energy mobile app. Only reachable after signing in. */
 export function GetTheApp() {
   const native = isNativeApp();
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -9,7 +9,7 @@ export function GetTheApp() {
     <div className="max-w-3xl mx-auto">
       <div className="bg-white rounded-xl shadow-sm p-5 sm:p-8">
         <div className="flex items-center gap-4">
-          <img src="/icon-192.png" alt="MOTECH ENERGY app icon" className="w-20 h-20 rounded-2xl shadow" />
+          <img src="/icon-192.png" alt="MoTech Energy app icon" className="w-20 h-20 rounded-2xl shadow" />
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-gray-800">{APP_DOWNLOADS.name}</h2>
             <p className="text-gray-600">The full MOTECH dashboard on your phone: meters, payments, reports, maps and AI insights.</p>
@@ -17,7 +17,7 @@ export function GetTheApp() {
         </div>
 
         {native ? (
-          <p className="mt-6 rounded-lg bg-green-50 text-green-800 p-4">You are already using the MOTECH ENERGY app.</p>
+          <p className="mt-6 rounded-lg bg-green-50 text-green-800 p-4">You are already using the MoTech Energy app.</p>
         ) : (
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
             <div className={`rounded-lg border p-4 ${onIos ? '' : 'border-green-500'}`}>
