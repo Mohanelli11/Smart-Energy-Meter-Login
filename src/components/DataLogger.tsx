@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GaugeIcon,
   ActivityIcon,
@@ -14,8 +14,9 @@ import {
   WifiOffIcon,
   TrendingUpIcon,
   BatteryChargingIcon,
-  WavesIcon,
-  MapPinIcon } from
+  AlertTriangleIcon,
+  MapPinIcon,
+  CopyIcon } from
 'lucide-react';
 import {
   ResponsiveContainer,
@@ -30,63 +31,29 @@ import {
   Legend } from
 'recharts';
 import { geocodeDevice, resolveCoordinatesSync } from '../utils/geocoding';
-interface LoggerDevice {
-  id: string;
-  name: string;
-  serialNumber: string;
-  location: string;
-  gsmNumber: string;
-  online: boolean;
-  lastSync: string;
-  /** Geographic coordinates for the Device Locations map */
-  latitude?: number;
-  longitude?: number;
-}
+import {
+  cacheLoggersForOtherScreens,
+  getTelemetry,
+  listLoggers,
+  registerLogger,
+  timeAgo,
+  type LoggerSummary,
+  type LoggerTelemetry } from
+'../utils/loggerApi';
+
 interface DataLoggerProps {
   isAdmin: boolean;
 }
-const STORAGE_KEY = 'motech_data_loggers';
-const loadLoggers = (): LoggerDevice[] | null => {
-  try {
-    const data = localStorage.getItem(STORAGE_KEY);
-    return data ? JSON.parse(data) : null;
-  } catch {
-    return null;
-  }
-};
-const saveLoggers = (loggers: LoggerDevice[]): void => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(loggers));
-  } catch (error) {
-    console.error('Failed to save data loggers:', error);
-  }
-};
-const seedLoggers = (): LoggerDevice[] =>
-[
-{
-  id: 'DL-0001',
-  name: 'MoTech 3-Phase Logger A',
-  serialNumber: 'MT3PL-2026-0001',
-  location: 'Nairobi West',
-  gsmNumber: '+254700112233',
-  online: true,
-  lastSync: new Date().toLocaleString()
-},
-{
-  id: 'DL-0002',
-  name: 'MoTech 3-Phase Logger B',
-  serialNumber: 'MT3PL-2026-0002',
-  location: 'Thika',
-  gsmNumber: '+254700445566',
-  online: false,
-  lastSync: new Date(Date.now() - 1000 * 60 * 45).toLocaleString()
-}].
-map((l) => {
-  const coords = resolveCoordinatesSync(l.location, l.serialNumber);
-  return { ...l, latitude: coords.latitude, longitude: coords.longitude };
-});
-// Simulated live telemetry generators
-const rnd = (min: number, max: number) => min + Math.random() * (max - min);
+
+const LIST_REFRESH_MS = 10_000;
+const TELEMETRY_REFRESH_MS = 3_000;
+
+const fmt = (v: number | undefined | null, digits: number, unit = ''): string =>
+v === undefined || v === null || !Number.isFinite(v) ? '—' : `${v.toFixed(digits)}${unit}`;
+
+const triple = (v: number[] | undefined, digits: number, unit: string): string =>
+v ? `${v.map((x) => x.toFixed(digits)).join(' / ')} ${unit}` : '—';
+
 /** Access gate. Kept separate from the body so the body's hooks always run in the same order. */
 export function DataLogger({ isAdmin }: DataLoggerProps) {
   if (!isAdmin) {
@@ -105,14 +72,16 @@ export function DataLogger({ isAdmin }: DataLoggerProps) {
   }
   return <DataLoggerPanel />;
 }
+
 function DataLoggerPanel() {
-  const [loggers, setLoggers] = useState<LoggerDevice[]>(() => {
-    const stored = loadLoggers();
-    return stored && stored.length > 0 ? stored : seedLoggers();
-  });
-  useEffect(() => {
-    saveLoggers(loggers);
-  }, [loggers]);
+  const [loggers, setLoggers] = useState<LoggerSummary[]>([]);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [listError, setListError] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [telemetry, setTelemetry] = useState<LoggerTelemetry | null>(null);
+  const [telemetryError, setTelemetryError] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+
   const [showAddModal, setShowAddModal] = useState(false);
   const [form, setForm] = useState({
     name: '',
@@ -121,98 +90,85 @@ function DataLoggerPanel() {
     gsmNumber: ''
   });
   const [formError, setFormError] = useState('');
-  const [isGeocoding, setIsGeocoding] = useState(false);
-  // Live telemetry state
-  const [telemetry, setTelemetry] = useState(() => ({
-    voltage: {
-      L1: rnd(228, 235),
-      L2: rnd(228, 235),
-      L3: rnd(228, 235)
-    },
-    current: {
-      L1: rnd(8, 16),
-      L2: rnd(8, 16),
-      L3: rnd(8, 16)
-    },
-    powerFactor: rnd(0.9, 0.98),
-    frequency: rnd(49.9, 50.1),
-    thd: rnd(2, 5),
-    energy: 12480.5,
-    power: rnd(9, 14),
-    dips: 2,
-    swells: 1
-  }));
-  // Rolling chart data (last 12 points)
-  const [series, setSeries] = useState(() => {
-    const arr = [];
-    for (let i = 11; i >= 0; i--) {
-      arr.push({
-        t: `-${i * 5}s`,
-        L1: rnd(228, 235),
-        L2: rnd(228, 235),
-        L3: rnd(228, 235),
-        currentL1: rnd(8, 16)
-      });
-    }
-    return arr;
-  });
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setTelemetry((prev) => ({
-        voltage: {
-          L1: rnd(226, 236),
-          L2: rnd(226, 236),
-          L3: rnd(226, 236)
-        },
-        current: {
-          L1: rnd(7, 17),
-          L2: rnd(7, 17),
-          L3: rnd(7, 17)
-        },
-        powerFactor: rnd(0.88, 0.99),
-        frequency: rnd(49.85, 50.15),
-        thd: rnd(1.8, 5.2),
-        energy: prev.energy + rnd(0.01, 0.08),
-        power: rnd(8.5, 14.5),
-        dips: prev.dips + (Math.random() > 0.92 ? 1 : 0),
-        swells: prev.swells + (Math.random() > 0.95 ? 1 : 0)
-      }));
-      setSeries((prev) => {
-        const next = [
-        ...prev.slice(1),
-        {
-          t: 'now',
-          L1: rnd(226, 236),
-          L2: rnd(226, 236),
-          L3: rnd(226, 236),
-          currentL1: rnd(7, 17)
-        }];
+  const [isSaving, setIsSaving] = useState(false);
+  const [issuedKey, setIssuedKey] = useState<{name: string;key: string;} | null>(null);
+  const [copied, setCopied] = useState(false);
 
-        return next.map((p, i) => ({
-          ...p,
-          t: i === next.length - 1 ? 'now' : `-${(next.length - 1 - i) * 5}s`
-        }));
-      });
-    }, 3000);
-    return () => clearInterval(interval);
-  }, []);
-  // Load profile (24h) — static representative shape
-  const loadProfile = useMemo(() => {
-    const hours = [];
-    for (let h = 0; h < 24; h++) {
-      // Two peaks: morning and evening
-      const base =
-      6 +
-      8 * Math.exp(-Math.pow(h - 8, 2) / 8) +
-      12 * Math.exp(-Math.pow(h - 19, 2) / 6) +
-      rnd(0, 1.5);
-      hours.push({
-        hour: `${h.toString().padStart(2, '0')}:00`,
-        kWh: parseFloat(base.toFixed(2))
-      });
+  const refreshList = useCallback(async () => {
+    try {
+      const next = await listLoggers();
+      setLoggers(next);
+      cacheLoggersForOtherScreens(next);
+      setListState('ready');
+      setListError('');
+      setSelectedId((cur) => cur && next.some((l) => l.id === cur) ? cur : next[0]?.id ?? null);
+    } catch (err) {
+      setListState('error');
+      setListError(err instanceof Error ? err.message : 'Could not load data loggers.');
     }
-    return hours;
   }, []);
+
+  useEffect(() => {
+    void refreshList();
+    const timer = setInterval(() => void refreshList(), LIST_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [refreshList]);
+
+  // Poll the selected logger. A request still in flight is never overlapped by the next tick.
+  const inFlight = useRef(false);
+  useEffect(() => {
+    setTelemetry(null);
+    setTelemetryError('');
+    if (!selectedId) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (inFlight.current) return;
+      inFlight.current = true;
+      try {
+        const data = await getTelemetry(selectedId);
+        if (!cancelled) {
+          setTelemetry(data);
+          setTelemetryError('');
+        }
+      } catch (err) {
+        if (!cancelled) setTelemetryError(err instanceof Error ? err.message : 'Could not load telemetry.');
+      } finally {
+        inFlight.current = false;
+        if (!cancelled) setNow(Date.now());
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), TELEMETRY_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [selectedId]);
+
+  const selected = loggers.find((l) => l.id === selectedId) ?? null;
+  const latest = telemetry?.latest ?? null;
+  const online = telemetry?.online ?? false;
+
+  const series = useMemo(
+    () =>
+    (telemetry?.series ?? []).map((p) => ({
+      t: new Date(p.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      L1: p.v[0],
+      L2: p.v[1],
+      L3: p.v[2]
+    })),
+    [telemetry]
+  );
+
+  const loadProfile = useMemo(
+    () =>
+    (telemetry?.hourly ?? []).map((h) => ({
+      hour: `${new Date(h.hourStart).getHours().toString().padStart(2, '0')}:00`,
+      kWh: h.kWh
+    })),
+    [telemetry]
+  );
+
   const handleAddLogger = async () => {
     if (
     !form.name.trim() ||
@@ -223,86 +179,93 @@ function DataLoggerPanel() {
       setFormError('All fields are required.');
       return;
     }
-    setIsGeocoding(true);
-    // Automatically resolve the device's geographic coordinates
-    let coords: {latitude: number;longitude: number;};
+    setIsSaving(true);
     try {
-      const geo = await geocodeDevice(
-        form.location.trim(),
-        form.serialNumber.trim()
-      );
-      coords = { latitude: geo.latitude, longitude: geo.longitude };
-    } catch {
-      coords = resolveCoordinatesSync(
-        form.location.trim(),
-        form.serialNumber.trim()
-      );
+      // Resolve the device's coordinates for the Device Locations map; registration works without them.
+      let coords: {latitude: number;longitude: number;};
+      try {
+        const geo = await geocodeDevice(form.location.trim(), form.serialNumber.trim());
+        coords = { latitude: geo.latitude, longitude: geo.longitude };
+      } catch {
+        coords = resolveCoordinatesSync(form.location.trim(), form.serialNumber.trim());
+      }
+      const { logger, ingestKey } = await registerLogger({
+        name: form.name.trim(),
+        serialNumber: form.serialNumber.trim(),
+        location: form.location.trim(),
+        gsmNumber: form.gsmNumber.trim(),
+        ...coords
+      });
+      setIssuedKey({ name: logger.name, key: ingestKey });
+      setCopied(false);
+      setForm({ name: '', serialNumber: '', location: '', gsmNumber: '' });
+      setFormError('');
+      setShowAddModal(false);
+      await refreshList();
+      setSelectedId(logger.id);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Could not register the logger.');
+    } finally {
+      setIsSaving(false);
     }
-    const newLogger: LoggerDevice = {
-      id: `DL-${(loggers.length + 1).toString().padStart(4, '0')}`,
-      name: form.name.trim(),
-      serialNumber: form.serialNumber.trim(),
-      location: form.location.trim(),
-      gsmNumber: form.gsmNumber.trim(),
-      online: true,
-      lastSync: new Date().toLocaleString(),
-      latitude: coords.latitude,
-      longitude: coords.longitude
-    };
-    setIsGeocoding(false);
-    setLoggers([newLogger, ...loggers]);
-    setForm({
-      name: '',
-      serialNumber: '',
-      location: '',
-      gsmNumber: ''
-    });
-    setFormError('');
-    setShowAddModal(false);
   };
+
+  const copyKey = async () => {
+    if (!issuedKey) return;
+    try {
+      await navigator.clipboard.writeText(issuedKey.key);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
   const features = [
   {
     icon: <GaugeIcon className="h-5 w-5" />,
-    label: 'Precision Metering',
-    desc: 'Class 0.5S accuracy across all three phases'
+    label: 'Three-Phase Metering',
+    desc: 'Voltage, current, power and energy per phase'
   },
   {
     icon: <HardDriveIcon className="h-5 w-5" />,
-    label: 'SD Card Logging',
-    desc: 'Local high-capacity time-series storage'
+    label: 'On-Device Flash Log',
+    desc: '1 s records in external flash, energy recovered after a power cut'
   },
   {
     icon: <RadioIcon className="h-5 w-5" />,
-    label: 'GSM Connectivity',
-    desc: 'Remote data transmission over NB-IoT/GSM'
+    label: 'Remote Reporting',
+    desc: 'Snapshots are posted here with a per-logger key'
   },
   {
     icon: <ActivityIcon className="h-5 w-5" />,
-    label: 'Real-Time Monitoring',
-    desc: 'Live parameter streaming & alerts'
+    label: 'Alarms & Self-Test',
+    desc: 'Over/under voltage, phase loss, input clipping, clock and storage faults'
   }];
 
+  const peakW = telemetry?.peakActivePowerW ?? null;
   const records = [
   {
     icon: <TrendingUpIcon className="h-5 w-5 text-blue-600" />,
-    label: 'Daily Consumption',
-    value: '312.4 kWh'
+    label: 'Energy, last 24 h',
+    value: telemetry?.last24hKWh != null ? `${telemetry.last24hKWh.toFixed(1)} kWh` : '—'
   },
   {
     icon: <ZapIcon className="h-5 w-5 text-yellow-600" />,
-    label: 'Peak Demand',
-    value: '24.8 kW @ 19:15'
+    label: 'Peak demand (recent window)',
+    value: peakW !== null ? `${(peakW / 1000).toFixed(2)} kW` : '—'
   },
   {
     icon: <BatteryChargingIcon className="h-5 w-5 text-green-600" />,
-    label: 'Load Trends',
-    value: 'Stable · +3.1% wk'
+    label: 'Power factor',
+    value: fmt(latest?.powerFactor, 3)
   },
   {
-    icon: <WavesIcon className="h-5 w-5 text-purple-600" />,
-    label: 'Power Quality Events',
-    value: `${telemetry.dips + telemetry.swells} this period`
+    icon: <AlertTriangleIcon className="h-5 w-5 text-red-600" />,
+    label: 'Active alarms',
+    value: latest ? String(latest.alarms.length) : '—'
   }];
+
+  const dim = selected && !online ? 'opacity-60' : '';
 
   return (
     <div className="space-y-6">
@@ -318,15 +281,19 @@ function DataLoggerPanel() {
                 MoTech 3-Phase Data Logger
               </h2>
               <p className="text-gray-500 mt-1 max-w-2xl">
-                Industrial-grade three-phase power monitoring with precision
-                metering, on-device logging, and real-time remote telemetry.
+                Three-phase power monitoring with on-device logging and remote
+                telemetry. Values on this page are the readings each logger
+                reports; nothing is simulated.
               </p>
             </div>
           </div>
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => {
+              setFormError('');
+              setShowAddModal(true);
+            }}
             className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center">
-            
+
             <PlusCircleIcon className="h-4 w-4 mr-2" />
             Add Data Logger
           </button>
@@ -337,7 +304,7 @@ function DataLoggerPanel() {
           <div
             key={f.label}
             className="border border-gray-200 rounded-lg p-4 flex flex-col">
-            
+
               <div className="flex items-center text-blue-600 mb-2">
                 <span className="p-2 bg-blue-50 rounded-lg mr-2">{f.icon}</span>
                 <CheckCircle2Icon className="h-4 w-4 text-green-500 ml-auto" />
@@ -349,16 +316,60 @@ function DataLoggerPanel() {
         </div>
       </section>
 
+      {issuedKey &&
+      <section
+        className="bg-amber-50 p-5 rounded-lg border border-amber-300"
+        role="alert">
+
+          <p className="font-semibold text-amber-900">
+            Ingest key for {issuedKey.name}: copy it now, it is shown only once.
+          </p>
+          <p className="text-sm text-amber-800 mt-1">
+            Configure the logger gateway to POST each JSON snapshot to{' '}
+            <code className="font-mono">{window.location.origin}/api/loggers/ingest</code>{' '}
+            with the header <code className="font-mono">Authorization: Bearer &lt;key&gt;</code>.
+            Keep the key out of source control. If it is lost, register the logger again.
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <code className="flex-1 px-3 py-2 bg-white border border-amber-200 rounded font-mono text-sm break-all select-all">
+              {issuedKey.key}
+            </code>
+            <button
+            onClick={copyKey}
+            className="px-3 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 flex items-center text-sm">
+
+              <CopyIcon className="h-4 w-4 mr-1" />
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+            <button
+            onClick={() => setIssuedKey(null)}
+            className="px-3 py-2 border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 text-sm">
+
+              I have saved it
+            </button>
+          </div>
+        </section>
+      }
+
       {/* Registered loggers */}
       <section className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
         <h3 className="text-lg font-semibold text-gray-900 mb-4">
           Registered Loggers
         </h3>
-        {loggers.length === 0 ?
+        {listState === 'loading' &&
+        <p className="text-gray-500 text-sm">Loading data loggers…</p>
+        }
+        {listState === 'error' &&
+        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
+            {listError}
+          </p>
+        }
+        {listState === 'ready' && loggers.length === 0 &&
         <p className="text-gray-500 text-sm">
             No data loggers registered yet. Add one to begin monitoring.
-          </p> :
-
+          </p>
+        }
+        {loggers.length > 0 &&
         <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-gray-200">
               <thead className="bg-gray-50">
@@ -369,12 +380,12 @@ function DataLoggerPanel() {
                 'Location',
                 'GSM Number',
                 'Status',
-                'Last Sync'].
+                'Last Data'].
                 map((h) =>
                 <th
                   key={h}
                   className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                  
+
                       {h}
                     </th>
                 )}
@@ -382,7 +393,12 @@ function DataLoggerPanel() {
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
                 {loggers.map((l) =>
-              <tr key={l.id}>
+              <tr
+                key={l.id}
+                onClick={() => setSelectedId(l.id)}
+                className={`cursor-pointer hover:bg-gray-50 ${l.id === selectedId ? 'bg-blue-50' : ''}`}
+                aria-selected={l.id === selectedId}>
+
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="font-medium text-gray-900">{l.name}</div>
                       <div className="text-xs text-gray-400">{l.id}</div>
@@ -408,7 +424,7 @@ function DataLoggerPanel() {
                   }
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap text-xs text-gray-500">
-                      {l.lastSync}
+                      {l.lastSeen ? `${new Date(l.lastSeen).toLocaleString()} (${timeAgo(l.lastSeen, now)})` : 'Never'}
                     </td>
                   </tr>
               )}
@@ -420,129 +436,188 @@ function DataLoggerPanel() {
 
       {/* Live monitored parameters */}
       <section>
-        <div className="flex items-center mb-4">
-          <span className="inline-block w-2 h-2 rounded-full bg-green-500 animate-pulse mr-2" />
+        <div className="flex items-center mb-4 flex-wrap gap-2">
+          <span
+            className={`inline-block w-2 h-2 rounded-full mr-2 ${online ? 'bg-green-500 animate-pulse' : 'bg-gray-400'}`} />
+
           <h3 className="text-lg font-semibold text-gray-900">
-            Real-Time Monitoring
+            Real-Time Monitoring{selected ? `: ${selected.name}` : ''}
           </h3>
+          {latest &&
+          <span className="text-xs text-gray-500 ml-2">
+              reading from {new Date(latest.t).toLocaleTimeString()}
+              {latest.fw ? ` · firmware ${latest.fw}` : ''}
+            </span>
+          }
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+
+        {!selected && listState === 'ready' &&
+        <p className="text-sm text-gray-500">
+            Register a data logger to see its readings here.
+          </p>
+        }
+        {telemetryError &&
+        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2 mb-4">
+            {telemetryError}
+          </p>
+        }
+        {selected && telemetry && !latest &&
+        <p className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded p-3 mb-4">
+            Waiting for the first reading from {selected.name}. Once its gateway
+            posts data with this logger&apos;s key, values appear here.
+          </p>
+        }
+        {selected && latest && !online &&
+        <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded p-3 mb-4">
+            This logger is offline. Last data {timeAgo(telemetry?.lastSeen ?? null, now)};
+            the values below are its last reading, not current.
+          </p>
+        }
+        {latest && !latest.valid &&
+        <p className="text-sm text-red-900 bg-red-50 border border-red-200 rounded p-3 mb-4">
+            The logger flags its latest measurement as not valid
+            {latest.health.length ? ` (${latest.health.join(', ')})` : ''}. Do not rely on these values.
+          </p>
+        }
+        {latest && !latest.clockOk &&
+        <p className="text-xs text-gray-500 mb-4">
+            The logger&apos;s clock is not set or is wrong, so readings are filed under the time the server received them.
+          </p>
+        }
+
+        <div className={`grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 ${dim}`}>
           <MetricCard
             title="Voltage (3-Phase)"
-            value={`${telemetry.voltage.L1.toFixed(0)} / ${telemetry.voltage.L2.toFixed(0)} / ${telemetry.voltage.L3.toFixed(0)} V`}
-            sub="L1 / L2 / L3"
+            value={triple(latest?.voltage, 0, 'V')}
+            sub="L1 / L2 / L3 (to neutral)"
             accent="blue" />
-          
+
+          <MetricCard
+            title="Line Voltage"
+            value={triple(latest?.lineVoltage ?? undefined, 0, 'V')}
+            sub="L1-L2 / L2-L3 / L3-L1"
+            accent="blue" />
+
           <MetricCard
             title="Current (3-Phase)"
-            value={`${telemetry.current.L1.toFixed(1)} / ${telemetry.current.L2.toFixed(1)} / ${telemetry.current.L3.toFixed(1)} A`}
+            value={triple(latest?.current, 1, 'A')}
             sub="L1 / L2 / L3"
             accent="indigo" />
-          
-          <MetricCard
-            title="Power Factor"
-            value={telemetry.powerFactor.toFixed(3)}
-            sub="System average"
-            accent="green" />
-          
-          <MetricCard
-            title="Frequency"
-            value={`${telemetry.frequency.toFixed(2)} Hz`}
-            sub="Grid frequency"
-            accent="yellow" />
-          
-          <MetricCard
-            title="Harmonics (THD)"
-            value={`${telemetry.thd.toFixed(2)} %`}
-            sub="Total harmonic distortion"
-            accent="purple" />
-          
-          <MetricCard
-            title="Energy Consumption"
-            value={`${telemetry.energy.toFixed(1)} kWh`}
-            sub="Cumulative"
-            accent="blue" />
-          
+
           <MetricCard
             title="Active Power"
-            value={`${telemetry.power.toFixed(1)} kW`}
-            sub="Instantaneous"
+            value={latest ? `${fmt(latest.activePowerW / 1000, 2)} kW` : '—'}
+            sub={latest ? `${latest.powerW.map((p) => (p / 1000).toFixed(2)).join(' / ')} kW per phase` : 'Total'}
             accent="indigo" />
-          
+
           <MetricCard
-            title="Dips & Swells"
-            value={`${telemetry.dips} / ${telemetry.swells}`}
-            sub="Dips / Swells events"
-            accent="red" />
-          
+            title="Reactive / Apparent"
+            value={latest ? `${fmt(latest.reactivePowerVar / 1000, 2)} kvar / ${fmt(latest.apparentPowerVa / 1000, 2)} kVA` : '—'}
+            sub="Total"
+            accent="purple" />
+
+          <MetricCard
+            title="Power Factor"
+            value={fmt(latest?.powerFactor, 3)}
+            sub="System"
+            accent="green" />
+
+          <MetricCard
+            title="Frequency"
+            value={latest ? `${fmt(latest.frequencyHz, 2)} Hz` : '—'}
+            sub="Grid frequency"
+            accent="yellow" />
+
+          <MetricCard
+            title="Energy"
+            value={latest ? `${fmt(latest.energyWh / 1000, 1)} kWh` : '—'}
+            sub="Cumulative (logger counter)"
+            accent="blue" />
+
         </div>
+
+        {latest &&
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <FlagList title="Alarms" empty="No active alarms" items={latest.alarms} tone="red" />
+            <FlagList title="Self-test" empty="All checks passing" items={latest.health} tone="amber" />
+          </div>
+        }
       </section>
 
       {/* Charts */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
           <h3 className="text-sm font-semibold text-gray-900 mb-4">
-            3-Phase Voltage (live)
+            3-Phase Voltage (recent readings)
           </h3>
+          {series.length === 0 ?
+          <p className="text-sm text-gray-500 py-16 text-center">
+              No readings in the last 15 minutes.
+            </p> :
+
           <div
             style={{
               width: '100%',
               height: 260
             }}>
-            
-            <ResponsiveContainer>
-              <LineChart data={series}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                <XAxis
+
+              <ResponsiveContainer>
+                <LineChart data={series}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+                  <XAxis
                   dataKey="t"
                   tick={{
                     fontSize: 11
                   }} />
-                
-                <YAxis
-                  domain={[220, 240]}
+
+                  <YAxis
+                  domain={['auto', 'auto']}
                   tick={{
                     fontSize: 11
                   }} />
-                
-                <Tooltip />
-                <Legend />
-                <Line
+
+                  <Tooltip />
+                  <Legend />
+                  <Line
                   type="monotone"
                   dataKey="L1"
                   stroke="#2563eb"
                   dot={false}
                   isAnimationActive={false} />
-                
-                <Line
+
+                  <Line
                   type="monotone"
                   dataKey="L2"
                   stroke="#16a34a"
                   dot={false}
                   isAnimationActive={false} />
-                
-                <Line
+
+                  <Line
                   type="monotone"
                   dataKey="L3"
                   stroke="#9333ea"
                   dot={false}
                   isAnimationActive={false} />
-                
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          }
         </div>
 
         <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-          <h3 className="text-sm font-semibold text-gray-900 mb-4">
-            Load Profile (24h consumption)
+          <h3 className="text-sm font-semibold text-gray-900 mb-1">
+            Consumption by hour (last 24 h)
           </h3>
+          <p className="text-xs text-gray-400 mb-3">
+            From the logger&apos;s energy counter. Hours with no readings are left empty, not estimated.
+          </p>
           <div
             style={{
               width: '100%',
-              height: 260
+              height: 240
             }}>
-            
+
             <ResponsiveContainer>
               <BarChart data={loadProfile}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -552,12 +627,12 @@ function DataLoggerPanel() {
                     fontSize: 9
                   }}
                   interval={2} />
-                
+
                 <YAxis
                   tick={{
                     fontSize: 11
                   }} />
-                
+
                 <Tooltip />
                 <Bar dataKey="kWh" fill="#2563eb" radius={[3, 3, 0, 0]} />
               </BarChart>
@@ -576,7 +651,7 @@ function DataLoggerPanel() {
           <div
             key={r.label}
             className="flex items-center p-4 bg-gray-50 rounded-lg border border-gray-100">
-            
+
               <div className="p-2 bg-white rounded-lg shadow-sm mr-3">
                 {r.icon}
               </div>
@@ -601,7 +676,7 @@ function DataLoggerPanel() {
               onClick={() => setShowAddModal(false)}
               className="text-gray-400 hover:text-gray-600"
               aria-label="Close">
-              
+
                 <XIcon className="h-5 w-5" />
               </button>
             </div>
@@ -621,7 +696,7 @@ function DataLoggerPanel() {
               })
               }
               placeholder="MoTech 3-Phase Logger C" />
-            
+
               <FormField
               label="Serial Number"
               value={form.serialNumber}
@@ -632,7 +707,7 @@ function DataLoggerPanel() {
               })
               }
               placeholder="MT3PL-2026-0003" />
-            
+
               <FormField
               label="Location"
               value={form.location}
@@ -643,7 +718,7 @@ function DataLoggerPanel() {
               })
               }
               placeholder="Kasarani Feeder" />
-            
+
               <FormField
               label="GSM SIM Number"
               value={form.gsmNumber}
@@ -654,25 +729,25 @@ function DataLoggerPanel() {
               })
               }
               placeholder="+254700000000" />
-            
+
             </div>
             <div className="flex justify-end space-x-3 p-5 border-t border-gray-200">
               <button
               onClick={() => setShowAddModal(false)}
-              disabled={isGeocoding}
+              disabled={isSaving}
               className="px-4 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 disabled:opacity-50">
-              
+
                 Cancel
               </button>
               <button
               onClick={handleAddLogger}
-              disabled={isGeocoding}
+              disabled={isSaving}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center">
-              
-                {isGeocoding ?
+
+                {isSaving ?
               <>
                     <MapPinIcon className="h-4 w-4 mr-2 animate-pulse" />
-                    Locating device…
+                    Registering…
                   </> :
 
               'Add Logger'
@@ -680,6 +755,34 @@ function DataLoggerPanel() {
               </button>
             </div>
           </div>
+        </div>
+      }
+    </div>);
+
+}
+function FlagList({
+  title,
+  empty,
+  items,
+  tone
+
+
+
+
+}: {title: string;empty: string;items: string[];tone: 'red' | 'amber';}) {
+  const chip = tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800';
+  return (
+    <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200">
+      <p className="text-xs text-gray-500 mb-2">{title}</p>
+      {items.length === 0 ?
+      <p className="text-sm text-green-700">{empty}</p> :
+
+      <div className="flex flex-wrap gap-2">
+          {items.map((i) =>
+        <span key={i} className={`px-2 py-0.5 rounded-full text-xs ${chip}`}>
+              {i}
+            </span>
+        )}
         </div>
       }
     </div>);
@@ -707,7 +810,7 @@ function MetricCard({
   return (
     <div
       className={`bg-white p-4 rounded-lg shadow-sm border border-gray-200 border-l-4 ${accents[accent]}`}>
-      
+
       <p className="text-xs text-gray-500">{title}</p>
       <p className="text-lg font-bold text-gray-900 mt-1 tabular-nums">
         {value}
@@ -738,7 +841,7 @@ function FormField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" />
-      
+
     </div>);
 
 }
