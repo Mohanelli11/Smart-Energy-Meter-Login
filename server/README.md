@@ -7,7 +7,7 @@ npm install
 cp .env.example .env   # export the variables (JWT_SECRET etc.)
 npm run seed           # first super admin + demo meters
 npm run dev            # http://localhost:4000
-npm test               # 22 tests (supertest + vitest)
+npm test               # supertest + vitest
 ```
 
 All routes are under `/api`. Errors always look like `{ "error": { "code", "message" } }`. State-changing requests must be JSON and (when sent by a browser) come from an allowed origin.
@@ -26,6 +26,10 @@ All routes are under `/api`. Errors always look like `{ "error": { "code", "mess
 | `POST /admin/users` | admin | Create staff account |
 | `GET /meters/me` | meter session | The signed-in customer's meter |
 | `GET /meters/:accountNo` | admin | Look up a meter |
+| `GET /loggers` | admin | Registered data loggers with online status and latest reading |
+| `POST /loggers` `{name,serialNumber,location,gsmNumber,latitude?,longitude?}` | admin | Register a logger; returns its ingest key **once** |
+| `GET /loggers/:id/telemetry?minutes=` | admin | Latest reading, recent series, hourly energy, alarms and self-test flags |
+| `POST /loggers/ingest` (one snapshot or up to 20) | `Authorization: Bearer <ingest key>` | Device endpoint: the logger gateway posts its JSON snapshots |
 | `GET /health` | - | Liveness |
 
 See `.env.example` for configuration. In production the process refuses to start without a 32+ char `JWT_SECRET`, `COOKIE_SECURE=true`, and a non-console SMS mode.

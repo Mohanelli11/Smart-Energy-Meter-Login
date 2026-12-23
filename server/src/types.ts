@@ -30,6 +30,27 @@ export interface MeterRecord {
   passwordHash: string;
 }
 
+/** A registered 3-phase data logger. The ingest key itself is never stored, only its SHA-256 digest. */
+export interface LoggerRecord {
+  id: string;
+  name: string;
+  serialNumber: string;
+  location: string;
+  gsmNumber: string;
+  latitude?: number;
+  longitude?: number;
+  ingestKeyDigest: string;
+  createdAt: string;
+}
+
+export type PublicLogger = Omit<LoggerRecord, 'ingestKeyDigest'>;
+
+export function toPublicLogger(l: LoggerRecord): PublicLogger {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { ingestKeyDigest, ...rest } = l;
+  return rest;
+}
+
 export interface RefreshRecord {
   jti: string;
   familyId: string;

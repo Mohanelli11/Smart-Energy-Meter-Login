@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { MeterRecord, OtpRecord, RefreshRecord, ResetGrant, UserRecord } from './types.js';
+import type { LoggerRecord, MeterRecord, OtpRecord, RefreshRecord, ResetGrant, UserRecord } from './types.js';
 
 /**
  * Persistence boundary. The default implementation keeps everything in memory and snapshots
@@ -17,6 +17,10 @@ export interface Store {
 
   findMeter(accountNo: string): Promise<MeterRecord | undefined>;
   upsertMeter(meter: MeterRecord): Promise<void>;
+
+  findLogger(id: string): Promise<LoggerRecord | undefined>;
+  listLoggers(): Promise<LoggerRecord[]>;
+  upsertLogger(logger: LoggerRecord): Promise<void>;
 
   saveRefresh(rec: RefreshRecord): Promise<void>;
   getRefresh(jti: string): Promise<RefreshRecord | undefined>;
@@ -36,11 +40,13 @@ export interface Store {
 interface Snapshot {
   users: UserRecord[];
   meters: MeterRecord[];
+  loggers?: LoggerRecord[];
 }
 
 export class MemoryStore implements Store {
   private users = new Map<string, UserRecord>();
   private meters = new Map<string, MeterRecord>();
+  private loggers = new Map<string, LoggerRecord>();
   private refresh = new Map<string, RefreshRecord>();
   private otps = new Map<string, OtpRecord>();
   private grants = new Map<string, ResetGrant>();
@@ -50,6 +56,7 @@ export class MemoryStore implements Store {
       const snap = JSON.parse(readFileSync(filePath, 'utf8')) as Snapshot;
       snap.users.forEach((u) => this.users.set(u.id, u));
       snap.meters.forEach((m) => this.meters.set(m.accountNo, m));
+      (snap.loggers ?? []).forEach((l) => this.loggers.set(l.id, l));
     }
   }
 
@@ -57,7 +64,7 @@ export class MemoryStore implements Store {
   private persist(): void {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
-    const snap: Snapshot = { users: [...this.users.values()], meters: [...this.meters.values()] };
+    const snap: Snapshot = { users: [...this.users.values()], meters: [...this.meters.values()], loggers: [...this.loggers.values()] };
     const tmp = `${this.filePath}.tmp`;
     writeFileSync(tmp, JSON.stringify(snap), { mode: 0o600 });
     renameSync(tmp, this.filePath);
@@ -93,6 +100,17 @@ export class MemoryStore implements Store {
   }
   async upsertMeter(meter: MeterRecord) {
     this.meters.set(meter.accountNo, meter);
+    this.persist();
+  }
+
+  async findLogger(id: string) {
+    return this.loggers.get(id);
+  }
+  async listLoggers() {
+    return [...this.loggers.values()];
+  }
+  async upsertLogger(logger: LoggerRecord) {
+    this.loggers.set(logger.id, logger);
     this.persist();
   }
 

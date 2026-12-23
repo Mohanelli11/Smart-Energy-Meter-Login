@@ -7,10 +7,12 @@ import type { Config } from './config.js';
 import { errorBody, errorHandler, notFound, originCheck } from './middleware.js';
 import { adminRouter } from './routes/admin.js';
 import { authRouter } from './routes/auth.js';
+import { loggerRouter } from './routes/loggers.js';
 import { meterRouter } from './routes/meters.js';
 import { SessionService } from './session.js';
 import type { SmsProvider } from './sms.js';
 import type { Store } from './store.js';
+import { TelemetryBuffer } from './telemetry.js';
 import { TokenService } from './tokens.js';
 
 export interface AppDeps {
@@ -64,6 +66,18 @@ export function createApp({ config, store, sms }: AppDeps): Express {
   app.use('/api/auth', authLimiter, authRouter({ config, store, tokens, session, sms }));
   app.use('/api/admin', adminRouter({ config, store, session }));
   app.use('/api/meters', meterRouter({ store, session }));
+
+  // Data loggers: devices post telemetry with a per-logger key; admins register loggers and read the data.
+  // The raw window lives in memory (see telemetry.ts); registered loggers persist with the store.
+  const ingestLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 600,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: (_req, res) => void res.status(429).json(errorBody('rate_limited', 'Too many requests.'))
+  });
+  app.use('/api/loggers/ingest', ingestLimiter);
+  app.use('/api/loggers', loggerRouter({ store, session, telemetry: new TelemetryBuffer() }));
 
   app.use(notFound);
   app.use(errorHandler);

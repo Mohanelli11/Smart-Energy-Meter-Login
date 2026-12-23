@@ -1,0 +1,52 @@
+# Data logger integration
+
+The Data Logger section shows what the MoTech 3-phase data logger (STM32 firmware, repository `MOTECH-DATA-LOGGER`) actually reports. Nothing on that screen is generated any more.
+
+```
+logger (service port / modem) -> gateway -> POST /api/loggers/ingest -> API (in-memory window) -> Data Logger screen
+```
+
+## What the logger sends
+
+One JSON object per snapshot, produced by `telemetry_format_json()` in the firmware:
+
+```json
+{"id":"MT3PL-2026-0001","fw":"0.4.0","ts":1798056717,"valid":1,
+ "v":[231.2,229.8,232.5],"vll":[400.0,400.0,400.0],"i":[12.3,11.9,12.8],"p_w":[2700,2600,2800],
+ "p_total_w":8100,"q_total_var":1500,"s_total_va":8240,"pf":0.983,"f_hz":50.01,
+ "e_wh":12480500,"alarms":33,"health":0}
+```
+
+Units: volts RMS, amps RMS, watts, var, VA, hertz, watt-hours (cumulative counter). `alarms` and `health` are bit fields (decoded in `server/src/telemetry.ts` to the names the screen shows). `valid` is 0 when the logger itself says the measurement cannot be trusted (for example an input clipping); the screen then warns and the value is excluded from the peak.
+
+The firmware does **not** measure THD, voltage dips or swells, so the screen does not show them.
+
+## Set up
+
+1. **Register the logger** in the Data Logger screen (**Add Data Logger**). The ingest key (`DL-0001.<secret>`) is shown once. The server stores only a SHA-256 digest, so a lost key means registering again. Keep it out of source control.
+2. **Run a gateway** next to the logger that forwards each snapshot line. A minimal one is `tools/logger-gateway/gateway.mjs` (Node 20+). It reads lines from stdin, ignores console prompts, batches up to 20 samples, and keeps unsent samples while the API is unreachable:
+
+   ```bash
+   cat /dev/ttyUSB0 | LOGGER_API_URL=https://your-host/api LOGGER_KEY=DL-0001.xxxx node tools/logger-gateway/gateway.mjs
+   ```
+
+   A modem-based logger can post the same JSON itself (HTTPS, `Authorization: Bearer <key>`). Always use HTTPS in production.
+3. Open the Data Logger screen. The logger shows **Online** while data arrives at least every 2 minutes.
+
+## Behaviour to know
+
+* **Time:** the logger's clock (`ts`) is used when it is within 7 days in the past and 5 minutes in the future of the server clock. Otherwise (clock unset or wrong) the sample is filed under the time the server received it and the screen says so.
+* **Back-fill:** samples may arrive late and out of order; the server sorts them and ignores duplicates, so a gateway can safely re-send after an outage.
+* **Hourly consumption** is derived from the logger's energy counter. An hour without readings, or where the counter goes backwards, is left empty rather than estimated. "Energy, last 24 h" sums only the hours that could be derived.
+* **Retention:** the API keeps about 720 recent samples and 48 hours of hourly energy per logger **in memory**; a restart clears it (registered loggers persist with the store). For history beyond that, put a time-series database behind the ingest endpoint (Store interface in `server/src/store.ts`).
+* **Not for billing:** these are monitoring readings. No accuracy class or compliance is claimed here.
+
+## Security
+
+Ingest requires the per-logger key (constant-time compare), accepts only a strict schema with range checks and at most 20 samples (10 kB) per request, and is rate-limited. Registration and reading are admin-only. The key authenticates the device, not the data: a stolen key can post false readings until the logger is re-registered.
+
+## Not done yet
+
+* Key rotation or revoking a logger without re-registering, and deleting a logger.
+* Persistent history, and customer-facing views.
+* The logger's modem or gateway firmware (the service-port JSON is what exists today).
