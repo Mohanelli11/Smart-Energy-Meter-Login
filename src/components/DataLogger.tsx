@@ -44,6 +44,14 @@ import {
   type LoggerSummary,
   type LoggerTelemetry } from
 '../utils/loggerApi';
+import {
+  loadSimLoggers,
+  nextSimId,
+  saveSimLoggers,
+  simulatedSummary,
+  simulateTelemetry,
+  type SimLogger } from
+'../utils/loggerSimulator';
 
 interface DataLoggerProps {
   isAdmin: boolean;
@@ -56,6 +64,18 @@ const RANGES = [5, 15, 30, 60, 360, 1440] as const;
 const rangeLabel = (m: number) => m >= 60 ? `${m / 60} h` : `${m} min`;
 const PHASE_COLORS = { L1: '#2563eb', L2: '#16a34a', L3: '#9333ea' } as const;
 const NOMINAL_V = 240;
+const SIM_TICK_MS = 1_000;
+const SOURCE_KEY = 'motech_logger_source';
+
+type Source = 'live' | 'sim';
+const readSource = (): Source | null => {
+  try {
+    const v = localStorage.getItem(SOURCE_KEY);
+    return v === 'live' || v === 'sim' ? v : null;
+  } catch {
+    return null;
+  }
+};
 
 const fmt = (v: number | undefined | null, digits: number): string =>
 v === undefined || v === null || !Number.isFinite(v) ? '—' : v.toFixed(digits);
@@ -80,7 +100,15 @@ export function DataLogger({ isAdmin }: DataLoggerProps) {
 }
 
 function DataLoggerPanel() {
-  const [loggers, setLoggers] = useState<LoggerSummary[]>([]);
+  // Whether the person has chosen a data source before. Without a choice, an unreachable service switches to simulation.
+  const savedChoice = useRef<Source | null>(readSource());
+  const everConnected = useRef(false);
+  const [source, setSource] = useState<Source>(savedChoice.current ?? 'live');
+  const [autoSim, setAutoSim] = useState(false);
+  const simulating = source === 'sim';
+
+  const [liveLoggers, setLiveLoggers] = useState<LoggerSummary[]>([]);
+  const [simLoggers, setSimLoggers] = useState<SimLogger[]>(loadSimLoggers);
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [listError, setListError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -97,29 +125,78 @@ function DataLoggerPanel() {
   const [copied, setCopied] = useState(false);
   const [actionError, setActionError] = useState('');
 
+  const chooseSource = (next: Source) => {
+    savedChoice.current = next;
+    try {
+      localStorage.setItem(SOURCE_KEY, next);
+    } catch {
+      /* remembered only until the page is reloaded */
+    }
+    setAutoSim(false);
+    setActionError('');
+    setTelemetry(null);
+    setSource(next);
+  };
+
+  const loggers: LoggerSummary[] = useMemo(
+    () => simulating ? simLoggers.map((l) => simulatedSummary(l, now)) : liveLoggers,
+    [simulating, simLoggers, liveLoggers, now]
+  );
+  const idKey = loggers.map((l) => l.id).join(',');
+  useEffect(() => {
+    setSelectedId((cur) => cur && idKey.split(',').includes(cur) ? cur : idKey.split(',')[0] || null);
+  }, [idKey, simulating]);
+
   const refreshList = useCallback(async () => {
     try {
       const next = await listLoggers();
-      setLoggers(next);
+      everConnected.current = true;
+      setLiveLoggers(next);
       cacheLoggersForOtherScreens(next);
       setListState('ready');
       setListError('');
-      setSelectedId((cur) => cur && next.some((l) => l.id === cur) ? cur : next[0]?.id ?? null);
     } catch (err) {
       setListState('error');
       setListError(err instanceof Error ? err.message : 'Could not load data loggers.');
+      // First visit, service down, and no saved choice: show the simulation instead of an empty page.
+      if (!savedChoice.current && !everConnected.current) {
+        setAutoSim(true);
+        setTelemetry(null);
+        setSource('sim');
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (simulating) return;
     void refreshList();
     const timer = setInterval(() => void refreshList(), LIST_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [refreshList]);
+  }, [refreshList, simulating]);
 
-  // Poll the selected logger. A request still in flight is never overlapped by the next tick.
+  // Simulation: regenerate the readings and every graph once a second.
+  const simSelected = simLoggers.find((l) => l.id === selectedId) ?? null;
+  useEffect(() => {
+    if (!simulating) return;
+    setTelemetryError('');
+    if (!simSelected) {
+      setTelemetry(null);
+      return;
+    }
+    const tick = () => {
+      const t = Date.now();
+      setTelemetry(simulateTelemetry(simSelected, minutes, t));
+      setNow(t);
+    };
+    tick();
+    const timer = setInterval(tick, SIM_TICK_MS);
+    return () => clearInterval(timer);
+  }, [simulating, simSelected, minutes]);
+
+  // Live: poll the selected logger. A request still in flight is never overlapped by the next tick.
   const inFlight = useRef(false);
   useEffect(() => {
+    if (simulating) return;
     setTelemetry(null);
     setTelemetryError('');
     if (!selectedId) return;
@@ -146,12 +223,12 @@ function DataLoggerPanel() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [selectedId, minutes]);
+  }, [selectedId, minutes, simulating]);
 
   const selected = loggers.find((l) => l.id === selectedId) ?? null;
   const latest = telemetry?.latest ?? null;
   const online = telemetry?.online ?? false;
-  const serverDown = listState === 'error';
+  const serverDown = !simulating && listState === 'error';
 
   const series = useMemo(
     () =>
@@ -195,6 +272,29 @@ function DataLoggerPanel() {
   const handleAddLogger = async () => {
     if (!form.name.trim() || !form.serialNumber.trim() || !form.location.trim() || !form.gsmNumber.trim()) {
       setFormError('All fields are required.');
+      return;
+    }
+    if (simulating) {
+      // Simulation: nothing is sent anywhere; the logger exists only in this browser.
+      const created: SimLogger = {
+        id: nextSimId(simLoggers),
+        name: form.name.trim(),
+        serialNumber: form.serialNumber.trim(),
+        location: form.location.trim(),
+        gsmNumber: form.gsmNumber.trim(),
+        createdAt: new Date().toISOString()
+      };
+      if (simLoggers.some((l) => l.serialNumber.toLowerCase() === created.serialNumber.toLowerCase())) {
+        setFormError('A logger with that serial number already exists.');
+        return;
+      }
+      const next = [...simLoggers, created];
+      setSimLoggers(next);
+      saveSimLoggers(next);
+      setSelectedId(created.id);
+      setForm({ name: '', serialNumber: '', location: '', gsmNumber: '' });
+      setFormError('');
+      setShowAddModal(false);
       return;
     }
     setIsSaving(true);
@@ -241,6 +341,13 @@ function DataLoggerPanel() {
   };
 
   const handleDelete = async (l: LoggerSummary) => {
+    if (simulating) {
+      if (!window.confirm(`Remove the simulated logger ${l.name}?`)) return;
+      const next = simLoggers.filter((x) => x.id !== l.id);
+      setSimLoggers(next);
+      saveSimLoggers(next);
+      return;
+    }
     if (!window.confirm(`Delete ${l.name} (${l.serialNumber})? Its key stops working and its readings are discarded.`)) return;
     try {
       await deleteLogger(l.id);
@@ -263,6 +370,10 @@ function DataLoggerPanel() {
 
   const statusPill = !selected ?
   null :
+  simulating ?
+  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-900">
+        <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse mr-1.5" /> SIMULATED
+      </span> :
   online ?
   <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
         <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse mr-1.5" /> Live
@@ -297,16 +408,29 @@ function DataLoggerPanel() {
               MoTech 3-Phase Data Logger
             </h2>
             <p className="text-sm text-gray-500">
-              Readings reported by the logger. Nothing here is simulated.
+              {simulating ?
+              'SIMULATED readings, regenerated every second. Not from a real logger.' :
+              'Readings reported by the logger. Nothing here is simulated.'}
             </p>
+          </div>
+          <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden" role="group" aria-label="Data source">
+            {(['live', 'sim'] as Source[]).map((m) =>
+            <button
+              key={m}
+              onClick={() => chooseSource(m)}
+              aria-pressed={source === m}
+              className={`px-3 py-2 text-sm ${source === m ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}>
+
+                {m === 'live' ? 'Live' : 'Simulation'}
+              </button>
+            )}
           </div>
           <button
             onClick={() => {
               setFormError('');
               setShowAddModal(true);
             }}
-            disabled={serverDown}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center">
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center">
 
             <PlusCircleIcon className="h-4 w-4 mr-2" />
             Add Data Logger
@@ -317,20 +441,30 @@ function DataLoggerPanel() {
           <label className="text-sm text-gray-600" htmlFor="logger-select">
             Logger
           </label>
+          {loggers.length === 0 ?
+          <button
+            onClick={() => {
+              setFormError('');
+              setShowAddModal(true);
+            }}
+            className="px-3 py-2 border border-blue-300 text-blue-700 rounded-lg text-sm bg-blue-50 hover:bg-blue-100">
+
+              No loggers registered. Add your first logger
+            </button> :
+
           <select
             id="logger-select"
             value={selectedId ?? ''}
             onChange={(e) => setSelectedId(e.target.value || null)}
-            disabled={loggers.length === 0}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50">
+            className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
 
-            {loggers.length === 0 && <option value="">No loggers registered</option>}
-            {loggers.map((l) =>
+              {loggers.map((l) =>
             <option key={l.id} value={l.id}>
-                {l.name} — {l.serialNumber}
-              </option>
+                  {l.name} — {l.serialNumber}
+                </option>
             )}
-          </select>
+            </select>
+          }
           {statusPill}
           {selected &&
           <span className="text-sm text-gray-500 flex items-center">
@@ -377,9 +511,32 @@ function DataLoggerPanel() {
             <RefreshCwIcon className="h-4 w-4 mr-1.5" />
             Retry
           </button>
+          <button
+            onClick={() => chooseSource('sim')}
+            className="px-3 py-2 bg-white border border-red-300 text-red-800 rounded-lg text-sm hover:bg-red-100">
+
+            Use simulation
+          </button>
         </section>
       }
-      {!serverDown && listState === 'ready' && loggers.length === 0 &&
+      {simulating &&
+      <section className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex flex-wrap items-center gap-3" role="status">
+          <p className="flex-1 min-w-[16rem] text-sm text-amber-900">
+            {autoSim ?
+          'The data logger service could not be reached, so this page is showing SIMULATED data. ' :
+          'Simulation mode: '}
+            Values are generated in this browser and refresh every second. Loggers you add here stay on this device and
+            never reach the platform.
+          </p>
+          <button
+            onClick={() => chooseSource('live')}
+            className="px-3 py-2 bg-white border border-amber-300 text-amber-900 rounded-lg text-sm hover:bg-amber-100">
+
+            Try live data
+          </button>
+        </section>
+      }
+      {!simulating && !serverDown && listState === 'ready' && loggers.length === 0 &&
       <section className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-blue-900">
           No data loggers are registered yet. Choose <strong>Add Data Logger</strong> to register one and get its key.
         </section>
@@ -646,6 +803,7 @@ function DataLoggerPanel() {
                       {l.lastSeen ? `${new Date(l.lastSeen).toLocaleString()} (${timeAgo(l.lastSeen, now)})` : 'Never'}
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap text-right">
+                      {!simulating &&
                       <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -657,6 +815,7 @@ function DataLoggerPanel() {
 
                         <KeyRoundIcon className="h-4 w-4" />
                       </button>
+                      }
                       <button
                     onClick={(e) => {
                       e.stopPropagation();
