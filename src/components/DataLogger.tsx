@@ -32,6 +32,8 @@ import {
   XAxis,
   YAxis } from
 'recharts';
+import apiClient from '../services/api/client';
+import { DEMO_MODE } from '../features/authentication/demo/demoAuth';
 import { geocodeDevice, resolveCoordinatesSync } from '../utils/geocoding';
 import {
   cacheLoggersForOtherScreens,
@@ -500,8 +502,11 @@ function DataLoggerPanel() {
               The data logger service is not reachable: {listError}
             </p>
             <p className="text-xs text-red-800 mt-0.5">
-              This screen reads from the platform API (<code>/api/loggers</code>). Check that the API server is running
-              and that this app points to it, then retry. The panels below fill in as soon as it connects.
+              This screen reads from the platform API at <code>{String(apiClient.defaults.baseURL)}/loggers</code>. The
+              API server must be deployed and running there, then retry. The panels below fill in as soon as it connects.
+              {DEMO_MODE ?
+              ' This build also uses the browser-only demo sign-in, which has no API session, so the logger API will refuse it even once reachable. Rebuild without VITE_DEMO_MODE after the API is live.' :
+              ''}
             </p>
           </div>
           <button
