@@ -1,22 +1,29 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoggerReading, LoggerSummary, LoggerTelemetry } from '../utils/loggerApi';
 
 const api = vi.hoisted(() => ({
   listLoggers: vi.fn(),
   getTelemetry: vi.fn(),
-  registerLogger: vi.fn()
+  registerLogger: vi.fn(),
+  rotateLoggerKey: vi.fn(),
+  deleteLogger: vi.fn()
 }));
 
 vi.mock('../utils/loggerApi', async (orig) => ({
   ...(await orig<typeof import('../utils/loggerApi')>()),
   listLoggers: api.listLoggers,
   getTelemetry: api.getTelemetry,
-  registerLogger: api.registerLogger
+  registerLogger: api.registerLogger,
+  rotateLoggerKey: api.rotateLoggerKey,
+  deleteLogger: api.deleteLogger
 }));
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: unknown }) => <div>{children as never}</div>,
   LineChart: () => null,
+  AreaChart: () => null,
+  Area: () => null,
+  ReferenceLine: () => null,
   Line: () => null,
   BarChart: () => null,
   Bar: () => null,
@@ -83,19 +90,23 @@ describe('DataLogger', () => {
     api.listLoggers.mockResolvedValue([summary()]);
     api.getTelemetry.mockResolvedValue(telemetry());
     render(<DataLogger isAdmin />);
-    expect(await screen.findByText('231 / 230 / 233 V')).toBeInTheDocument();
-    expect(screen.getByText('12.3 / 11.9 / 12.8 A')).toBeInTheDocument();
-    expect(screen.getByText('0.983', { selector: 'p.text-lg' })).toBeInTheDocument();
-    expect(screen.getByText('12480.5 kWh')).toBeInTheDocument();
+    await screen.findByText('Phase loss');
+    const row = screen.getByText('L2').closest('tr') as HTMLElement;
+    expect(within(row).getByText('229.8')).toBeInTheDocument();
+    expect(within(row).getByText('11.90')).toBeInTheDocument();
+    expect(within(row).getByText('2.60')).toBeInTheDocument();
+    expect(screen.getByText('8.10')).toBeInTheDocument(); // active power kW
+    expect(screen.getByText('0.983')).toBeInTheDocument();
+    expect(screen.getByText('12480.5')).toBeInTheDocument(); // energy kWh
     expect(screen.getByText('Phase loss')).toBeInTheDocument();
-    expect(screen.getByText('41.5 kWh')).toBeInTheDocument();
+    expect(screen.getByText('41.5 kWh in the last 24 h')).toBeInTheDocument();
   });
 
   it('shares the real logger list with the map and assistant screens', async () => {
     api.listLoggers.mockResolvedValue([summary({ latitude: -1.3, longitude: 36.8 })]);
     api.getTelemetry.mockResolvedValue(telemetry());
     render(<DataLogger isAdmin />);
-    await screen.findByText('231 / 230 / 233 V');
+    await screen.findByText('Phase loss');
     const cached = JSON.parse(localStorage.getItem('motech_data_loggers') ?? '[]');
     expect(cached).toHaveLength(1);
     expect(cached[0]).toMatchObject({ serialNumber: 'MT3PL-2026-0001', online: true, latitude: -1.3 });
@@ -114,7 +125,8 @@ describe('DataLogger', () => {
     api.getTelemetry.mockResolvedValue(telemetry({ latest: null, lastSeen: null, online: false, last24hKWh: null, peakActivePowerW: null }));
     render(<DataLogger isAdmin />);
     expect(await screen.findByText(/Waiting for the first reading/)).toBeInTheDocument();
-    expect(screen.queryByText(/kWh$/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThan(4);
+    expect(screen.getAllByText('No reading yet')).toHaveLength(2); // alarms and self-test are unknown, not "clear"
   });
 
   it('warns when the logger marks its measurement invalid', async () => {
@@ -128,14 +140,67 @@ describe('DataLogger', () => {
   it('shows an empty state with no registered loggers and never asks for telemetry', async () => {
     api.listLoggers.mockResolvedValue([]);
     render(<DataLogger isAdmin />);
-    expect(await screen.findByText(/No data loggers registered yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No data loggers are registered yet/)).toBeInTheDocument();
     expect(api.getTelemetry).not.toHaveBeenCalled();
   });
 
-  it('reports an API failure instead of showing stale or made-up data', async () => {
+  const GRAPHS = ['3-Phase Voltage', '3-Phase Current', 'Active & Reactive Power', 'Power Factor & Frequency', 'Load by Phase', 'Consumption by Hour'];
+
+  it('draws every graph even when the service is unreachable, and offers a retry', async () => {
     api.listLoggers.mockRejectedValue(new Error('Cannot reach the server.'));
     render(<DataLogger isAdmin />);
-    await waitFor(() => expect(screen.getByText('Cannot reach the server.')).toBeInTheDocument());
+    expect(await screen.findByText(/not reachable: Cannot reach the server\./)).toBeInTheDocument();
+    for (const g of GRAPHS) expect(screen.getByText(g)).toBeInTheDocument();
+    expect(screen.getAllByText('Data service unreachable').length).toBe(GRAPHS.length);
+    api.listLoggers.mockResolvedValue([summary()]);
+    api.getTelemetry.mockResolvedValue(telemetry());
+    fireEvent.click(screen.getByRole('button', { name: /Retry/ }));
+    await waitFor(() => expect(screen.queryByText(/not reachable/)).not.toBeInTheDocument());
+    expect(await screen.findByText('Phase loss')).toBeInTheDocument();
+  });
+
+  it('draws every graph with the right overlay when no logger exists yet', async () => {
+    api.listLoggers.mockResolvedValue([]);
+    render(<DataLogger isAdmin />);
+    await screen.findByText(/No data loggers are registered yet/);
+    for (const g of GRAPHS) expect(screen.getByText(g)).toBeInTheDocument();
+    expect(screen.getAllByText('No logger selected').length).toBe(GRAPHS.length);
+  });
+
+  it('changes the chart window', async () => {
+    api.listLoggers.mockResolvedValue([summary()]);
+    api.getTelemetry.mockResolvedValue(telemetry());
+    render(<DataLogger isAdmin />);
+    await screen.findByText('Phase loss');
+    fireEvent.click(screen.getByRole('button', { name: '30 min' }));
+    await waitFor(() => expect(api.getTelemetry).toHaveBeenCalledWith('DL-0001', 30));
+  });
+
+  it('rotates a key after confirmation and shows the new key once', async () => {
+    api.listLoggers.mockResolvedValue([summary()]);
+    api.getTelemetry.mockResolvedValue(telemetry());
+    api.rotateLoggerKey.mockResolvedValue({ logger: summary(), ingestKey: 'DL-0001.newsecretnewsecretnewsecret' });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<DataLogger isAdmin />);
+    await screen.findByText('Phase loss');
+    fireEvent.click(screen.getByLabelText('Issue a new key for Logger A'));
+    expect(await screen.findByText('DL-0001.newsecretnewsecretnewsecret')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /I have saved it/ }));
+    expect(screen.queryByText('DL-0001.newsecretnewsecretnewsecret')).not.toBeInTheDocument();
+  });
+
+  it('does nothing when a delete is not confirmed, and deletes when it is', async () => {
+    api.listLoggers.mockResolvedValue([summary()]);
+    api.getTelemetry.mockResolvedValue(telemetry());
+    api.deleteLogger.mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<DataLogger isAdmin />);
+    await screen.findByText('Phase loss');
+    fireEvent.click(screen.getByLabelText('Delete Logger A'));
+    expect(api.deleteLogger).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByLabelText('Delete Logger A'));
+    await waitFor(() => expect(api.deleteLogger).toHaveBeenCalledWith('DL-0001'));
   });
 
   it('blocks non-admins without calling the API', () => {

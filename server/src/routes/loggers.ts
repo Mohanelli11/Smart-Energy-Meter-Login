@@ -143,6 +143,31 @@ export function loggerRouter(deps: {
     }
   });
 
+  /** Issue a new ingest key. The old key stops working immediately; the new one is shown once. */
+  router.post('/:id/rotate-key', admin, async (req, res, next) => {
+    try {
+      const logger = await store.findLogger(String(req.params.id).toUpperCase());
+      if (!logger) return void res.status(404).json(errorBody('not_found', 'Logger not found.'));
+      const secret = randomBytes(24).toString('base64url');
+      await store.upsertLogger({ ...logger, ingestKeyDigest: digest(secret).toString('hex') });
+      res.json({ logger: toPublicLogger(logger), ingestKey: `${logger.id}.${secret}` });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Remove a logger: its key stops working and its held telemetry is discarded. */
+  router.delete('/:id', admin, async (req, res, next) => {
+    try {
+      const id = String(req.params.id).toUpperCase();
+      if (!(await store.deleteLogger(id))) return void res.status(404).json(errorBody('not_found', 'Logger not found.'));
+      telemetry.remove(id);
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/:id/telemetry', admin, async (req, res, next) => {
     try {
       const logger = await store.findLogger(String(req.params.id).toUpperCase());
@@ -156,7 +181,16 @@ export function loggerRouter(deps: {
         logger: toPublicLogger(logger),
         ...status(logger.id),
         latest: latest ? summarise(latest) : null,
-        series: window.map((s) => ({ t: s.t, v: s.v, i: s.i, activePowerW: s.p_total_w, valid: s.valid === 1 })),
+        series: window.map((s) => ({
+          t: s.t,
+          v: s.v,
+          i: s.i,
+          activePowerW: s.p_total_w,
+          reactivePowerVar: s.q_total_var,
+          powerFactor: s.pf,
+          frequencyHz: s.f_hz,
+          valid: s.valid === 1
+        })),
         hourly: hourly.map((h) => ({ hourStart: h.hourStart, kWh: h.kWh })),
         peakActivePowerW: peak(window),
         // Sum of the hours that could be derived; null when none could. Not a midnight-to-midnight total.

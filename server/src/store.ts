@@ -21,6 +21,7 @@ export interface Store {
   findLogger(id: string): Promise<LoggerRecord | undefined>;
   listLoggers(): Promise<LoggerRecord[]>;
   upsertLogger(logger: LoggerRecord): Promise<void>;
+  deleteLogger(id: string): Promise<boolean>;
 
   saveRefresh(rec: RefreshRecord): Promise<void>;
   getRefresh(jti: string): Promise<RefreshRecord | undefined>;
@@ -112,6 +113,12 @@ export class MemoryStore implements Store {
   async upsertLogger(logger: LoggerRecord) {
     this.loggers.set(logger.id, logger);
     this.persist();
+  }
+
+  async deleteLogger(id: string) {
+    const existed = this.loggers.delete(id);
+    if (existed) this.persist();
+    return existed;
   }
 
   async saveRefresh(rec: RefreshRecord) {

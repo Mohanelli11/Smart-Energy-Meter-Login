@@ -23,7 +23,7 @@ The firmware does **not** measure THD, voltage dips or swells, so the screen doe
 
 ## Set up
 
-1. **Register the logger** in the Data Logger screen (**Add Data Logger**). The ingest key (`DL-0001.<secret>`) is shown once. The server stores only a SHA-256 digest, so a lost key means registering again. Keep it out of source control.
+1. **Register the logger** in the Data Logger screen (**Add Data Logger**). The ingest key (`DL-0001.<secret>`) is shown once. The server stores only a SHA-256 digest, so a lost key is replaced with **Issue a new key**, which invalidates the old one at once. Keep it out of source control.
 2. **Run a gateway** next to the logger that forwards each snapshot line. A minimal one is `tools/logger-gateway/gateway.mjs` (Node 20+). It reads lines from stdin, ignores console prompts, batches up to 20 samples, and keeps unsent samples while the API is unreachable:
 
    ```bash
@@ -47,6 +47,5 @@ Ingest requires the per-logger key (constant-time compare), accepts only a stric
 
 ## Not done yet
 
-* Key rotation or revoking a logger without re-registering, and deleting a logger.
 * Persistent history, and customer-facing views.
 * The logger's modem or gateway firmware (the service-port JSON is what exists today).

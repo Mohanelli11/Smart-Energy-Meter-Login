@@ -40,7 +40,16 @@ export interface LoggerTelemetry {
   online: boolean;
   lastSeen: number | null;
   latest: LoggerReading | null;
-  series: Array<{ t: number; v: [number, number, number]; i: [number, number, number]; activePowerW: number; valid: boolean }>;
+  series: Array<{
+    t: number;
+    v: [number, number, number];
+    i: [number, number, number];
+    activePowerW: number;
+    reactivePowerVar: number;
+    powerFactor: number;
+    frequencyHz: number;
+    valid: boolean;
+  }>;
   hourly: Array<{ hourStart: number; kWh: number | null }>;
   peakActivePowerW: number | null;
   last24hKWh: number | null;
@@ -80,6 +89,26 @@ export async function registerLogger(input: NewLogger): Promise<{ logger: Logger
   try {
     const res = await apiClient.post<{ logger: LoggerSummary; ingestKey: string }>('/loggers', input);
     return res.data;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/** Issues a new ingest key; the old one stops working at once. Shown once. */
+export async function rotateLoggerKey(id: string): Promise<{ logger: LoggerSummary; ingestKey: string }> {
+  try {
+    const res = await apiClient.post<{ logger: LoggerSummary; ingestKey: string }>(`/loggers/${encodeURIComponent(id)}/rotate-key`, {});
+    return res.data;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/** Deletes a logger: its key stops working and its held readings are discarded. */
+export async function deleteLogger(id: string): Promise<void> {
+  try {
+    // The API requires a JSON body on state-changing requests (CSRF guard), so send an empty object.
+    await apiClient.delete(`/loggers/${encodeURIComponent(id)}`, { data: {} });
   } catch (err) {
     throw toApiError(err);
   }

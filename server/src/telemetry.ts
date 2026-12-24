@@ -161,6 +161,11 @@ export class TelemetryBuffer {
     }
   }
 
+  /** Forget everything held for a logger (used when it is deleted). */
+  remove(loggerId: string): void {
+    this.state.delete(loggerId);
+  }
+
   lastReceivedAt(loggerId: string): number | undefined {
     return this.state.get(loggerId)?.lastReceivedAt;
   }

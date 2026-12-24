@@ -1,41 +1,45 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  GaugeIcon,
   ActivityIcon,
-  ZapIcon,
-  CpuIcon,
-  HardDriveIcon,
-  RadioIcon,
-  PlusCircleIcon,
-  XIcon,
-  ShieldAlertIcon,
+  AlertTriangleIcon,
   CheckCircle2Icon,
+  CopyIcon,
+  CpuIcon,
+  GaugeIcon,
+  KeyRoundIcon,
+  MapPinIcon,
+  PlusCircleIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  Trash2Icon,
   WifiIcon,
   WifiOffIcon,
-  TrendingUpIcon,
-  BatteryChargingIcon,
-  AlertTriangleIcon,
-  MapPinIcon,
-  CopyIcon } from
+  XIcon,
+  ZapIcon } from
 'lucide-react';
 import {
-  ResponsiveContainer,
-  LineChart,
-  Line,
-  BarChart,
+  Area,
+  AreaChart,
   Bar,
-  XAxis,
-  YAxis,
+  BarChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
   Tooltip,
-  Legend } from
+  XAxis,
+  YAxis } from
 'recharts';
 import { geocodeDevice, resolveCoordinatesSync } from '../utils/geocoding';
 import {
   cacheLoggersForOtherScreens,
+  deleteLogger,
   getTelemetry,
   listLoggers,
   registerLogger,
+  rotateLoggerKey,
   timeAgo,
   type LoggerSummary,
   type LoggerTelemetry } from
@@ -47,12 +51,12 @@ interface DataLoggerProps {
 
 const LIST_REFRESH_MS = 10_000;
 const TELEMETRY_REFRESH_MS = 3_000;
+const RANGES = [5, 15, 30, 60] as const;
+const PHASE_COLORS = { L1: '#2563eb', L2: '#16a34a', L3: '#9333ea' } as const;
+const NOMINAL_V = 240;
 
-const fmt = (v: number | undefined | null, digits: number, unit = ''): string =>
-v === undefined || v === null || !Number.isFinite(v) ? '—' : `${v.toFixed(digits)}${unit}`;
-
-const triple = (v: number[] | undefined, digits: number, unit: string): string =>
-v ? `${v.map((x) => x.toFixed(digits)).join(' / ')} ${unit}` : '—';
+const fmt = (v: number | undefined | null, digits: number): string =>
+v === undefined || v === null || !Number.isFinite(v) ? '—' : v.toFixed(digits);
 
 /** Access gate. Kept separate from the body so the body's hooks always run in the same order. */
 export function DataLogger({ isAdmin }: DataLoggerProps) {
@@ -80,19 +84,16 @@ function DataLoggerPanel() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<LoggerTelemetry | null>(null);
   const [telemetryError, setTelemetryError] = useState('');
+  const [minutes, setMinutes] = useState<number>(15);
   const [now, setNow] = useState(() => Date.now());
 
   const [showAddModal, setShowAddModal] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    serialNumber: '',
-    location: '',
-    gsmNumber: ''
-  });
+  const [form, setForm] = useState({ name: '', serialNumber: '', location: '', gsmNumber: '' });
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [issuedKey, setIssuedKey] = useState<{name: string;key: string;} | null>(null);
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const refreshList = useCallback(async () => {
     try {
@@ -125,7 +126,7 @@ function DataLoggerPanel() {
       if (inFlight.current) return;
       inFlight.current = true;
       try {
-        const data = await getTelemetry(selectedId);
+        const data = await getTelemetry(selectedId, minutes);
         if (!cancelled) {
           setTelemetry(data);
           setTelemetryError('');
@@ -143,24 +144,28 @@ function DataLoggerPanel() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [selectedId]);
+  }, [selectedId, minutes]);
 
   const selected = loggers.find((l) => l.id === selectedId) ?? null;
   const latest = telemetry?.latest ?? null;
   const online = telemetry?.online ?? false;
+  const serverDown = listState === 'error';
 
   const series = useMemo(
     () =>
     (telemetry?.series ?? []).map((p) => ({
       t: new Date(p.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      L1: p.v[0],
-      L2: p.v[1],
-      L3: p.v[2]
+      V1: p.v[0], V2: p.v[1], V3: p.v[2],
+      I1: p.i[0], I2: p.i[1], I3: p.i[2],
+      kW: p.activePowerW / 1000,
+      kvar: p.reactivePowerVar / 1000,
+      pf: p.powerFactor,
+      hz: p.frequencyHz
     })),
     [telemetry]
   );
 
-  const loadProfile = useMemo(
+  const hourly = useMemo(
     () =>
     (telemetry?.hourly ?? []).map((h) => ({
       hour: `${new Date(h.hourStart).getHours().toString().padStart(2, '0')}:00`,
@@ -169,19 +174,30 @@ function DataLoggerPanel() {
     [telemetry]
   );
 
+  const phases = latest ?
+  ['L1', 'L2', 'L3'].map((name, k) => ({
+    name,
+    volts: latest.voltage[k],
+    amps: latest.current[k],
+    kW: latest.powerW[k] / 1000,
+    lineV: latest.lineVoltage?.[k] ?? null
+  })) :
+  [];
+
+  // Current imbalance: worst deviation from the mean, as a share of the mean.
+  const meanAmps = phases.length ? phases.reduce((a, p) => a + p.amps, 0) / phases.length : 0;
+  const imbalance = meanAmps > 0.5 ?
+  Math.max(...phases.map((p) => Math.abs(p.amps - meanAmps))) / meanAmps * 100 :
+  null;
+
   const handleAddLogger = async () => {
-    if (
-    !form.name.trim() ||
-    !form.serialNumber.trim() ||
-    !form.location.trim() ||
-    !form.gsmNumber.trim())
-    {
+    if (!form.name.trim() || !form.serialNumber.trim() || !form.location.trim() || !form.gsmNumber.trim()) {
       setFormError('All fields are required.');
       return;
     }
     setIsSaving(true);
     try {
-      // Resolve the device's coordinates for the Device Locations map; registration works without them.
+      // Resolve coordinates for the Device Locations map; registration works without them.
       let coords: {latitude: number;longitude: number;};
       try {
         const geo = await geocodeDevice(form.location.trim(), form.serialNumber.trim());
@@ -210,6 +226,29 @@ function DataLoggerPanel() {
     }
   };
 
+  const handleRotate = async (l: LoggerSummary) => {
+    if (!window.confirm(`Issue a new key for ${l.name}? Its current key stops working immediately, so update the gateway.`)) return;
+    try {
+      const { ingestKey } = await rotateLoggerKey(l.id);
+      setIssuedKey({ name: l.name, key: ingestKey });
+      setCopied(false);
+      setActionError('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not rotate the key.');
+    }
+  };
+
+  const handleDelete = async (l: LoggerSummary) => {
+    if (!window.confirm(`Delete ${l.name} (${l.serialNumber})? Its key stops working and its readings are discarded.`)) return;
+    try {
+      await deleteLogger(l.id);
+      setActionError('');
+      await refreshList();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not delete the logger.');
+    }
+  };
+
   const copyKey = async () => {
     if (!issuedKey) return;
     try {
@@ -220,118 +259,171 @@ function DataLoggerPanel() {
     }
   };
 
-  const features = [
-  {
-    icon: <GaugeIcon className="h-5 w-5" />,
-    label: 'Three-Phase Metering',
-    desc: 'Voltage, current, power and energy per phase'
-  },
-  {
-    icon: <HardDriveIcon className="h-5 w-5" />,
-    label: 'On-Device Flash Log',
-    desc: '1 s records in external flash, energy recovered after a power cut'
-  },
-  {
-    icon: <RadioIcon className="h-5 w-5" />,
-    label: 'Remote Reporting',
-    desc: 'Snapshots are posted here with a per-logger key'
-  },
-  {
-    icon: <ActivityIcon className="h-5 w-5" />,
-    label: 'Alarms & Self-Test',
-    desc: 'Over/under voltage, phase loss, input clipping, clock and storage faults'
-  }];
+  const statusPill = !selected ?
+  null :
+  online ?
+  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
+        <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse mr-1.5" /> Live
+      </span> :
 
-  const peakW = telemetry?.peakActivePowerW ?? null;
-  const records = [
-  {
-    icon: <TrendingUpIcon className="h-5 w-5 text-blue-600" />,
-    label: 'Energy, last 24 h',
-    value: telemetry?.last24hKWh != null ? `${telemetry.last24hKWh.toFixed(1)} kWh` : '—'
-  },
-  {
-    icon: <ZapIcon className="h-5 w-5 text-yellow-600" />,
-    label: 'Peak demand (recent window)',
-    value: peakW !== null ? `${(peakW / 1000).toFixed(2)} kW` : '—'
-  },
-  {
-    icon: <BatteryChargingIcon className="h-5 w-5 text-green-600" />,
-    label: 'Power factor',
-    value: fmt(latest?.powerFactor, 3)
-  },
-  {
-    icon: <AlertTriangleIcon className="h-5 w-5 text-red-600" />,
-    label: 'Active alarms',
-    value: latest ? String(latest.alarms.length) : '—'
-  }];
+  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-200 text-gray-700">
+        <WifiOffIcon className="h-3 w-3 mr-1" /> Offline
+      </span>;
 
-  const dim = selected && !online ? 'opacity-60' : '';
+
+  const waiting = !!selected && !latest && !!telemetry;
+  const emptyChart = serverDown ?
+  'Data service unreachable' :
+  !selected ?
+  'No logger selected' :
+  waiting ?
+  'Waiting for first reading' :
+  'No readings in this window';
+  const dim = selected && latest && !online ? 'opacity-60' : '';
+  const blankPhases = ['L1', 'L2', 'L3'].map((name) => ({ name, volts: null, amps: null, kW: null, lineV: null }));
 
   return (
     <div className="space-y-6">
-      {/* Intro / capabilities */}
-      <section className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-        <div className="flex items-start justify-between flex-wrap gap-4">
-          <div className="flex items-start">
-            <div className="p-3 bg-blue-100 rounded-lg mr-4">
-              <CpuIcon className="h-7 w-7 text-blue-600" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold text-gray-900">
-                MoTech 3-Phase Data Logger
-              </h2>
-              <p className="text-gray-500 mt-1 max-w-2xl">
-                Three-phase power monitoring with on-device logging and remote
-                telemetry. Values on this page are the readings each logger
-                reports; nothing is simulated.
-              </p>
-            </div>
+      {/* Header bar: logger picker, status, window, actions */}
+      <section className="bg-white p-5 rounded-lg shadow-sm border border-gray-200">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="p-3 bg-blue-100 rounded-lg">
+            <CpuIcon className="h-7 w-7 text-blue-600" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-xl font-bold text-gray-900">
+              MoTech 3-Phase Data Logger
+            </h2>
+            <p className="text-sm text-gray-500">
+              Readings reported by the logger. Nothing here is simulated.
+            </p>
           </div>
           <button
             onClick={() => {
               setFormError('');
               setShowAddModal(true);
             }}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center">
+            disabled={serverDown}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center">
 
             <PlusCircleIcon className="h-4 w-4 mr-2" />
             Add Data Logger
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
-          {features.map((f) =>
-          <div
-            key={f.label}
-            className="border border-gray-200 rounded-lg p-4 flex flex-col">
+        <div className="mt-4 pt-4 border-t border-gray-100 flex flex-wrap items-center gap-3">
+          <label className="text-sm text-gray-600" htmlFor="logger-select">
+            Logger
+          </label>
+          <select
+            id="logger-select"
+            value={selectedId ?? ''}
+            onChange={(e) => setSelectedId(e.target.value || null)}
+            disabled={loggers.length === 0}
+            className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50">
 
-              <div className="flex items-center text-blue-600 mb-2">
-                <span className="p-2 bg-blue-50 rounded-lg mr-2">{f.icon}</span>
-                <CheckCircle2Icon className="h-4 w-4 text-green-500 ml-auto" />
-              </div>
-              <p className="font-semibold text-gray-900 text-sm">{f.label}</p>
-              <p className="text-xs text-gray-500 mt-1">{f.desc}</p>
-            </div>
-          )}
+            {loggers.length === 0 && <option value="">No loggers registered</option>}
+            {loggers.map((l) =>
+            <option key={l.id} value={l.id}>
+                {l.name} — {l.serialNumber}
+              </option>
+            )}
+          </select>
+          {statusPill}
+          {selected &&
+          <span className="text-sm text-gray-500 flex items-center">
+              <MapPinIcon className="h-4 w-4 mr-1" />
+              {selected.location}
+              <span className="mx-2 text-gray-300">|</span>
+              last data {timeAgo(telemetry?.lastSeen ?? selected.lastSeen, now)}
+              {latest?.fw ? <span className="ml-2 text-gray-400">fw {latest.fw}</span> : null}
+            </span>
+          }
+          <div className="ml-auto flex items-center gap-1" role="group" aria-label="Chart window">
+            <span className="text-sm text-gray-500 mr-1">Chart window</span>
+            {RANGES.map((r) =>
+            <button
+              key={r}
+              onClick={() => setMinutes(r)}
+              aria-pressed={minutes === r}
+              className={`px-2.5 py-1 text-xs rounded-md border ${minutes === r ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+
+                {r} min
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
-      {issuedKey &&
-      <section
-        className="bg-amber-50 p-5 rounded-lg border border-amber-300"
-        role="alert">
+      {/* Connection and data-state notices */}
+      {serverDown &&
+      <section className="bg-red-50 border border-red-200 rounded-lg p-4 flex flex-wrap items-center gap-3" role="alert">
+          <AlertTriangleIcon className="h-5 w-5 text-red-600 shrink-0" />
+          <div className="flex-1 min-w-[16rem]">
+            <p className="text-sm font-medium text-red-900">
+              The data logger service is not reachable: {listError}
+            </p>
+            <p className="text-xs text-red-800 mt-0.5">
+              This screen reads from the platform API (<code>/api/loggers</code>). Check that the API server is running
+              and that this app points to it, then retry. The panels below fill in as soon as it connects.
+            </p>
+          </div>
+          <button
+            onClick={() => void refreshList()}
+            className="px-3 py-2 bg-white border border-red-300 text-red-800 rounded-lg text-sm hover:bg-red-100 flex items-center">
 
+            <RefreshCwIcon className="h-4 w-4 mr-1.5" />
+            Retry
+          </button>
+        </section>
+      }
+      {!serverDown && listState === 'ready' && loggers.length === 0 &&
+      <section className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-blue-900">
+          No data loggers are registered yet. Choose <strong>Add Data Logger</strong> to register one and get its key.
+        </section>
+      }
+      {telemetryError && !serverDown &&
+      <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-3">{telemetryError}</p>
+      }
+      {waiting && !telemetryError &&
+      <p className="text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded p-3">
+          Waiting for the first reading from {selected?.name}. Once its gateway posts data with this logger&apos;s key,
+          every panel below fills in.
+        </p>
+      }
+      {latest && !online &&
+      <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded p-3">
+          This logger is offline. Last data {timeAgo(telemetry?.lastSeen ?? null, now)}; the values below are its last
+          reading, not current.
+        </p>
+      }
+      {latest && !latest.valid &&
+      <p className="text-sm text-red-900 bg-red-50 border border-red-200 rounded p-3">
+          The logger flags its latest measurement as not valid
+          {latest.health.length ? ` (${latest.health.join(', ')})` : ''}. Do not rely on these values.
+        </p>
+      }
+      {latest && !latest.clockOk &&
+      <p className="text-xs text-gray-500">
+          The logger&apos;s clock is not set or is wrong, so readings are filed under the time the server received them.
+        </p>
+      }
+      {actionError &&
+      <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-3">{actionError}</p>
+      }
+
+      {issuedKey &&
+      <section className="bg-amber-50 p-5 rounded-lg border border-amber-300" role="alert">
           <p className="font-semibold text-amber-900">
             Ingest key for {issuedKey.name}: copy it now, it is shown only once.
           </p>
           <p className="text-sm text-amber-800 mt-1">
             Configure the logger gateway to POST each JSON snapshot to{' '}
-            <code className="font-mono">{window.location.origin}/api/loggers/ingest</code>{' '}
-            with the header <code className="font-mono">Authorization: Bearer &lt;key&gt;</code>.
-            Keep the key out of source control. If it is lost, register the logger again.
+            <code className="font-mono">{window.location.origin}/api/loggers/ingest</code> with the header{' '}
+            <code className="font-mono">Authorization: Bearer &lt;key&gt;</code>. Keep the key out of source control.
           </p>
-          <div className="mt-3 flex items-center gap-2">
-            <code className="flex-1 px-3 py-2 bg-white border border-amber-200 rounded font-mono text-sm break-all select-all">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <code className="flex-1 min-w-[16rem] px-3 py-2 bg-white border border-amber-200 rounded font-mono text-sm break-all select-all">
               {issuedKey.key}
             </code>
             <button
@@ -351,43 +443,179 @@ function DataLoggerPanel() {
         </section>
       }
 
+      {/* Headline readings */}
+      <section className={`grid grid-cols-2 lg:grid-cols-4 gap-4 ${dim}`}>
+        <Kpi
+          icon={<ZapIcon className="h-5 w-5" />}
+          title="Active Power"
+          value={latest ? fmt(latest.activePowerW / 1000, 2) : '—'}
+          unit="kW"
+          sub={latest ? `${fmt(latest.reactivePowerVar / 1000, 2)} kvar · ${fmt(latest.apparentPowerVa / 1000, 2)} kVA` : 'Reactive · apparent'}
+          accent="indigo" />
+
+        <Kpi
+          icon={<GaugeIcon className="h-5 w-5" />}
+          title="Energy"
+          value={latest ? fmt(latest.energyWh / 1000, 1) : '—'}
+          unit="kWh"
+          sub={telemetry?.last24hKWh != null ? `${telemetry.last24hKWh.toFixed(1)} kWh in the last 24 h` : 'Cumulative counter'}
+          accent="blue" />
+
+        <Kpi
+          icon={<ActivityIcon className="h-5 w-5" />}
+          title="Power Factor"
+          value={fmt(latest?.powerFactor, 3)}
+          unit=""
+          sub="System"
+          accent="green" />
+
+        <Kpi
+          icon={<ActivityIcon className="h-5 w-5" />}
+          title="Frequency"
+          value={fmt(latest?.frequencyHz, 2)}
+          unit="Hz"
+          sub={telemetry?.peakActivePowerW != null ? `Peak ${(telemetry.peakActivePowerW / 1000).toFixed(2)} kW in window` : 'Grid frequency'}
+          accent="yellow" />
+
+      </section>
+
+      {/* Per-phase table + status */}
+      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className={`lg:col-span-2 bg-white p-5 rounded-lg shadow-sm border border-gray-200 ${dim}`}>
+          <h3 className="text-sm font-semibold text-gray-900 mb-3">Per-Phase Readings</h3>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs uppercase text-gray-500 border-b border-gray-200">
+                  <th className="py-2 pr-4 font-medium">Phase</th>
+                  <th className="py-2 pr-4 font-medium text-right">Voltage (V)</th>
+                  <th className="py-2 pr-4 font-medium text-right">Current (A)</th>
+                  <th className="py-2 pr-4 font-medium text-right">Power (kW)</th>
+                  <th className="py-2 font-medium text-right">Line voltage (V)</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {(phases.length ? phases : blankPhases).map((p, k) =>
+                <tr key={p.name} className="border-b border-gray-100 last:border-0">
+                    <td className="py-2 pr-4">
+                      <span className="inline-block w-2.5 h-2.5 rounded-full mr-2" style={{ background: PHASE_COLORS[p.name as keyof typeof PHASE_COLORS] }} />
+                      {p.name}
+                    </td>
+                    <td className="py-2 pr-4 text-right">{fmt(p.volts, 1)}</td>
+                    <td className="py-2 pr-4 text-right">{fmt(p.amps, 2)}</td>
+                    <td className="py-2 pr-4 text-right">{fmt(p.kW, 2)}</td>
+                    <td className="py-2 text-right text-gray-600">
+                      {fmt(p.lineV, 0)}
+                      <span className="text-xs text-gray-400 ml-1">{['L1-L2', 'L2-L3', 'L3-L1'][k]}</span>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-gray-500 mt-3">
+            Current imbalance:{' '}
+            <span className="font-medium text-gray-700">{imbalance !== null ? `${imbalance.toFixed(1)} %` : '—'}</span>
+            <span className="text-gray-400"> (worst phase vs the mean; shown above 0.5 A average)</span>
+          </p>
+        </div>
+
+        <div className="bg-white p-5 rounded-lg shadow-sm border border-gray-200 space-y-4">
+          <h3 className="text-sm font-semibold text-gray-900">Alarms &amp; Self-Test</h3>
+          <FlagList title="Alarms" empty="No active alarms" unknown={!latest} items={latest?.alarms ?? []} tone="red" />
+          <FlagList title="Self-test" empty="All checks passing" unknown={!latest} items={latest?.health ?? []} tone="amber" />
+        </div>
+      </section>
+
+      {/* Graphs: every one is always drawn, with an overlay when there is nothing to plot */}
+      <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <ChartCard title="3-Phase Voltage" subtitle={`Volts to neutral, last ${minutes} min · dashed line = ${NOMINAL_V} V nominal, when in range`} empty={series.length === 0} emptyText={emptyChart}>
+          <LineChart data={series}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
+            <YAxis domain={series.length ? ['auto', 'auto'] : [200, 260]} tick={{ fontSize: 11 }} unit=" V" width={56} />
+            <Tooltip />
+            <Legend />
+            <ReferenceLine y={NOMINAL_V} stroke="#9ca3af" strokeDasharray="4 4" />
+            <Line type="monotone" dataKey="V1" name="L1" stroke={PHASE_COLORS.L1} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="V2" name="L2" stroke={PHASE_COLORS.L2} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="V3" name="L3" stroke={PHASE_COLORS.L3} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ChartCard>
+
+        <ChartCard title="3-Phase Current" subtitle={`Amps RMS, last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+          <LineChart data={series}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
+            <YAxis domain={series.length ? ['auto', 'auto'] : [0, 100]} tick={{ fontSize: 11 }} unit=" A" width={56} />
+            <Tooltip />
+            <Legend />
+            <Line type="monotone" dataKey="I1" name="L1" stroke={PHASE_COLORS.L1} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="I2" name="L2" stroke={PHASE_COLORS.L2} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="I3" name="L3" stroke={PHASE_COLORS.L3} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ChartCard>
+
+        <ChartCard title="Active & Reactive Power" subtitle={`Total, last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+          <AreaChart data={series}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
+            <YAxis tick={{ fontSize: 11 }} width={56} />
+            <Tooltip />
+            <Legend />
+            <Area type="monotone" dataKey="kW" name="Active (kW)" stroke="#4f46e5" fill="#4f46e5" fillOpacity={0.15} isAnimationActive={false} />
+            <Area type="monotone" dataKey="kvar" name="Reactive (kvar)" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.1} isAnimationActive={false} />
+          </AreaChart>
+        </ChartCard>
+
+        <ChartCard title="Power Factor & Frequency" subtitle={`Power factor (left), frequency Hz (right), last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+          <LineChart data={series}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
+            <YAxis yAxisId="pf" domain={[0, 1]} tick={{ fontSize: 11 }} width={40} />
+            <YAxis yAxisId="hz" orientation="right" domain={series.length ? ['auto', 'auto'] : [49, 51]} tick={{ fontSize: 11 }} width={48} />
+            <Tooltip />
+            <Legend />
+            <Line yAxisId="pf" type="monotone" dataKey="pf" name="Power factor" stroke="#16a34a" dot={false} isAnimationActive={false} />
+            <Line yAxisId="hz" type="monotone" dataKey="hz" name="Frequency (Hz)" stroke="#ca8a04" dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ChartCard>
+
+        <ChartCard title="Load by Phase" subtitle="Active power per phase, latest reading (kW)" empty={phases.length === 0} emptyText={emptyChart}>
+          <BarChart data={phases.length ? phases : blankPhases.map((p) => ({ ...p, kW: 0 }))}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+            <YAxis tick={{ fontSize: 11 }} width={56} />
+            <Tooltip />
+            <Bar dataKey="kW" name="Power (kW)" fill="#4f46e5" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+          </BarChart>
+        </ChartCard>
+
+        <ChartCard title="Consumption by Hour" subtitle="kWh per hour, last 24 h, from the energy counter. Hours with no readings are left empty." empty={!telemetry?.hourly.some((h) => h.kWh !== null)} emptyText={emptyChart === 'No readings in this window' ? 'No energy readings yet' : emptyChart}>
+          <BarChart data={hourly}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="hour" tick={{ fontSize: 10 }} interval={2} />
+            <YAxis tick={{ fontSize: 11 }} width={56} />
+            <Tooltip />
+            <Bar dataKey="kWh" name="kWh" fill="#2563eb" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+          </BarChart>
+        </ChartCard>
+      </section>
+
       {/* Registered loggers */}
-      <section className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">
-          Registered Loggers
-        </h3>
-        {listState === 'loading' &&
-        <p className="text-gray-500 text-sm">Loading data loggers…</p>
-        }
-        {listState === 'error' &&
-        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
-            {listError}
-          </p>
-        }
-        {listState === 'ready' && loggers.length === 0 &&
-        <p className="text-gray-500 text-sm">
-            No data loggers registered yet. Add one to begin monitoring.
-          </p>
+      <section className="bg-white p-5 rounded-lg shadow-sm border border-gray-200">
+        <h3 className="text-sm font-semibold text-gray-900 mb-3">Registered Loggers</h3>
+        {listState === 'loading' && <p className="text-gray-500 text-sm">Loading data loggers…</p>}
+        {listState !== 'loading' && loggers.length === 0 &&
+        <p className="text-gray-500 text-sm">{serverDown ? 'Unavailable until the service is reachable.' : 'None registered yet.'}</p>
         }
         {loggers.length > 0 &&
         <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200">
+            <table className="min-w-full divide-y divide-gray-200 text-sm">
               <thead className="bg-gray-50">
                 <tr>
-                  {[
-                'Device',
-                'Serial No.',
-                'Location',
-                'GSM Number',
-                'Status',
-                'Last Data'].
-                map((h) =>
-                <th
-                  key={h}
-                  className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
-
-                      {h}
-                    </th>
+                  {['Device', 'Serial No.', 'Location', 'GSM Number', 'Status', 'Last Data', ''].map((h, i) =>
+                <th key={i} className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 uppercase">{h}</th>
                 )}
                 </tr>
               </thead>
@@ -399,32 +627,45 @@ function DataLoggerPanel() {
                 className={`cursor-pointer hover:bg-gray-50 ${l.id === selectedId ? 'bg-blue-50' : ''}`}
                 aria-selected={l.id === selectedId}>
 
-                    <td className="px-4 py-3 whitespace-nowrap">
+                    <td className="px-4 py-2.5 whitespace-nowrap">
                       <div className="font-medium text-gray-900">{l.name}</div>
                       <div className="text-xs text-gray-400">{l.id}</div>
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-gray-600">
-                      {l.serialNumber}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-gray-600">
-                      {l.location}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-gray-600">
-                      {l.gsmNumber}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
+                    <td className="px-4 py-2.5 whitespace-nowrap text-gray-600">{l.serialNumber}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap text-gray-600">{l.location}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap text-gray-600">{l.gsmNumber}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
                       {l.online ?
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-green-100 text-green-800">
-                          <WifiIcon className="h-3 w-3 mr-1" /> Online
-                        </span> :
-
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-600">
-                          <WifiOffIcon className="h-3 w-3 mr-1" /> Offline
-                        </span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-green-100 text-green-800"><WifiIcon className="h-3 w-3 mr-1" /> Online</span> :
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-600"><WifiOffIcon className="h-3 w-3 mr-1" /> Offline</span>
                   }
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-xs text-gray-500">
+                    <td className="px-4 py-2.5 whitespace-nowrap text-xs text-gray-500">
                       {l.lastSeen ? `${new Date(l.lastSeen).toLocaleString()} (${timeAgo(l.lastSeen, now)})` : 'Never'}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap text-right">
+                      <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleRotate(l);
+                    }}
+                    className="p-1.5 text-gray-500 hover:text-blue-700 hover:bg-blue-50 rounded"
+                    title="Issue a new key"
+                    aria-label={`Issue a new key for ${l.name}`}>
+
+                        <KeyRoundIcon className="h-4 w-4" />
+                      </button>
+                      <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDelete(l);
+                    }}
+                    className="p-1.5 text-gray-500 hover:text-red-700 hover:bg-red-50 rounded ml-1"
+                    title="Delete logger"
+                    aria-label={`Delete ${l.name}`}>
+
+                        <Trash2Icon className="h-4 w-4" />
+                      </button>
                     </td>
                   </tr>
               )}
@@ -434,302 +675,22 @@ function DataLoggerPanel() {
         }
       </section>
 
-      {/* Live monitored parameters */}
-      <section>
-        <div className="flex items-center mb-4 flex-wrap gap-2">
-          <span
-            className={`inline-block w-2 h-2 rounded-full mr-2 ${online ? 'bg-green-500 animate-pulse' : 'bg-gray-400'}`} />
-
-          <h3 className="text-lg font-semibold text-gray-900">
-            Real-Time Monitoring{selected ? `: ${selected.name}` : ''}
-          </h3>
-          {latest &&
-          <span className="text-xs text-gray-500 ml-2">
-              reading from {new Date(latest.t).toLocaleTimeString()}
-              {latest.fw ? ` · firmware ${latest.fw}` : ''}
-            </span>
-          }
-        </div>
-
-        {!selected && listState === 'ready' &&
-        <p className="text-sm text-gray-500">
-            Register a data logger to see its readings here.
-          </p>
-        }
-        {telemetryError &&
-        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2 mb-4">
-            {telemetryError}
-          </p>
-        }
-        {selected && telemetry && !latest &&
-        <p className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded p-3 mb-4">
-            Waiting for the first reading from {selected.name}. Once its gateway
-            posts data with this logger&apos;s key, values appear here.
-          </p>
-        }
-        {selected && latest && !online &&
-        <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded p-3 mb-4">
-            This logger is offline. Last data {timeAgo(telemetry?.lastSeen ?? null, now)};
-            the values below are its last reading, not current.
-          </p>
-        }
-        {latest && !latest.valid &&
-        <p className="text-sm text-red-900 bg-red-50 border border-red-200 rounded p-3 mb-4">
-            The logger flags its latest measurement as not valid
-            {latest.health.length ? ` (${latest.health.join(', ')})` : ''}. Do not rely on these values.
-          </p>
-        }
-        {latest && !latest.clockOk &&
-        <p className="text-xs text-gray-500 mb-4">
-            The logger&apos;s clock is not set or is wrong, so readings are filed under the time the server received them.
-          </p>
-        }
-
-        <div className={`grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 ${dim}`}>
-          <MetricCard
-            title="Voltage (3-Phase)"
-            value={triple(latest?.voltage, 0, 'V')}
-            sub="L1 / L2 / L3 (to neutral)"
-            accent="blue" />
-
-          <MetricCard
-            title="Line Voltage"
-            value={triple(latest?.lineVoltage ?? undefined, 0, 'V')}
-            sub="L1-L2 / L2-L3 / L3-L1"
-            accent="blue" />
-
-          <MetricCard
-            title="Current (3-Phase)"
-            value={triple(latest?.current, 1, 'A')}
-            sub="L1 / L2 / L3"
-            accent="indigo" />
-
-          <MetricCard
-            title="Active Power"
-            value={latest ? `${fmt(latest.activePowerW / 1000, 2)} kW` : '—'}
-            sub={latest ? `${latest.powerW.map((p) => (p / 1000).toFixed(2)).join(' / ')} kW per phase` : 'Total'}
-            accent="indigo" />
-
-          <MetricCard
-            title="Reactive / Apparent"
-            value={latest ? `${fmt(latest.reactivePowerVar / 1000, 2)} kvar / ${fmt(latest.apparentPowerVa / 1000, 2)} kVA` : '—'}
-            sub="Total"
-            accent="purple" />
-
-          <MetricCard
-            title="Power Factor"
-            value={fmt(latest?.powerFactor, 3)}
-            sub="System"
-            accent="green" />
-
-          <MetricCard
-            title="Frequency"
-            value={latest ? `${fmt(latest.frequencyHz, 2)} Hz` : '—'}
-            sub="Grid frequency"
-            accent="yellow" />
-
-          <MetricCard
-            title="Energy"
-            value={latest ? `${fmt(latest.energyWh / 1000, 1)} kWh` : '—'}
-            sub="Cumulative (logger counter)"
-            accent="blue" />
-
-        </div>
-
-        {latest &&
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <FlagList title="Alarms" empty="No active alarms" items={latest.alarms} tone="red" />
-            <FlagList title="Self-test" empty="All checks passing" items={latest.health} tone="amber" />
-          </div>
-        }
-      </section>
-
-      {/* Charts */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-          <h3 className="text-sm font-semibold text-gray-900 mb-4">
-            3-Phase Voltage (recent readings)
-          </h3>
-          {series.length === 0 ?
-          <p className="text-sm text-gray-500 py-16 text-center">
-              No readings in the last 15 minutes.
-            </p> :
-
-          <div
-            style={{
-              width: '100%',
-              height: 260
-            }}>
-
-              <ResponsiveContainer>
-                <LineChart data={series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                  <XAxis
-                  dataKey="t"
-                  tick={{
-                    fontSize: 11
-                  }} />
-
-                  <YAxis
-                  domain={['auto', 'auto']}
-                  tick={{
-                    fontSize: 11
-                  }} />
-
-                  <Tooltip />
-                  <Legend />
-                  <Line
-                  type="monotone"
-                  dataKey="L1"
-                  stroke="#2563eb"
-                  dot={false}
-                  isAnimationActive={false} />
-
-                  <Line
-                  type="monotone"
-                  dataKey="L2"
-                  stroke="#16a34a"
-                  dot={false}
-                  isAnimationActive={false} />
-
-                  <Line
-                  type="monotone"
-                  dataKey="L3"
-                  stroke="#9333ea"
-                  dot={false}
-                  isAnimationActive={false} />
-
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          }
-        </div>
-
-        <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-          <h3 className="text-sm font-semibold text-gray-900 mb-1">
-            Consumption by hour (last 24 h)
-          </h3>
-          <p className="text-xs text-gray-400 mb-3">
-            From the logger&apos;s energy counter. Hours with no readings are left empty, not estimated.
-          </p>
-          <div
-            style={{
-              width: '100%',
-              height: 240
-            }}>
-
-            <ResponsiveContainer>
-              <BarChart data={loadProfile}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                <XAxis
-                  dataKey="hour"
-                  tick={{
-                    fontSize: 9
-                  }}
-                  interval={2} />
-
-                <YAxis
-                  tick={{
-                    fontSize: 11
-                  }} />
-
-                <Tooltip />
-                <Bar dataKey="kWh" fill="#2563eb" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
-
-      {/* Records */}
-      <section className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">
-          Logger Records
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {records.map((r) =>
-          <div
-            key={r.label}
-            className="flex items-center p-4 bg-gray-50 rounded-lg border border-gray-100">
-
-              <div className="p-2 bg-white rounded-lg shadow-sm mr-3">
-                {r.icon}
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">{r.label}</p>
-                <p className="font-semibold text-gray-900">{r.value}</p>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-
       {/* Add Logger Modal */}
       {showAddModal &&
       <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl w-full max-w-md">
             <div className="flex items-center justify-between p-5 border-b border-gray-200">
-              <h3 className="text-lg font-bold text-gray-900">
-                Add Data Logger
-              </h3>
-              <button
-              onClick={() => setShowAddModal(false)}
-              className="text-gray-400 hover:text-gray-600"
-              aria-label="Close">
-
+              <h3 className="text-lg font-bold text-gray-900">Add Data Logger</h3>
+              <button onClick={() => setShowAddModal(false)} className="text-gray-400 hover:text-gray-600" aria-label="Close">
                 <XIcon className="h-5 w-5" />
               </button>
             </div>
             <div className="p-5 space-y-4">
-              {formError &&
-            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
-                  {formError}
-                </p>
-            }
-              <FormField
-              label="Device Name"
-              value={form.name}
-              onChange={(v) =>
-              setForm({
-                ...form,
-                name: v
-              })
-              }
-              placeholder="MoTech 3-Phase Logger C" />
-
-              <FormField
-              label="Serial Number"
-              value={form.serialNumber}
-              onChange={(v) =>
-              setForm({
-                ...form,
-                serialNumber: v
-              })
-              }
-              placeholder="MT3PL-2026-0003" />
-
-              <FormField
-              label="Location"
-              value={form.location}
-              onChange={(v) =>
-              setForm({
-                ...form,
-                location: v
-              })
-              }
-              placeholder="Kasarani Feeder" />
-
-              <FormField
-              label="GSM SIM Number"
-              value={form.gsmNumber}
-              onChange={(v) =>
-              setForm({
-                ...form,
-                gsmNumber: v
-              })
-              }
-              placeholder="+254700000000" />
-
+              {formError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">{formError}</p>}
+              <FormField label="Device Name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} placeholder="MoTech 3-Phase Logger C" />
+              <FormField label="Serial Number" value={form.serialNumber} onChange={(v) => setForm({ ...form, serialNumber: v })} placeholder="MT3PL-2026-0003" />
+              <FormField label="Location" value={form.location} onChange={(v) => setForm({ ...form, location: v })} placeholder="Kasarani Feeder" />
+              <FormField label="GSM SIM Number" value={form.gsmNumber} onChange={(v) => setForm({ ...form, gsmNumber: v })} placeholder="+254700000000" />
             </div>
             <div className="flex justify-end space-x-3 p-5 border-t border-gray-200">
               <button
@@ -744,14 +705,7 @@ function DataLoggerPanel() {
               disabled={isSaving}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center">
 
-                {isSaving ?
-              <>
-                    <MapPinIcon className="h-4 w-4 mr-2 animate-pulse" />
-                    Registering…
-                  </> :
-
-              'Add Logger'
-              }
+                {isSaving ? <><MapPinIcon className="h-4 w-4 mr-2 animate-pulse" />Registering…</> : 'Add Logger'}
               </button>
             </div>
           </div>
@@ -760,37 +714,42 @@ function DataLoggerPanel() {
     </div>);
 
 }
-function FlagList({
+
+function ChartCard({
   title,
+  subtitle,
   empty,
-  items,
-  tone
+  emptyText,
+  children
 
 
 
 
-}: {title: string;empty: string;items: string[];tone: 'red' | 'amber';}) {
-  const chip = tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800';
+
+}: {title: string;subtitle: string;empty: boolean;emptyText: string;children: ReactNode;}) {
   return (
-    <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200">
-      <p className="text-xs text-gray-500 mb-2">{title}</p>
-      {items.length === 0 ?
-      <p className="text-sm text-green-700">{empty}</p> :
-
-      <div className="flex flex-wrap gap-2">
-          {items.map((i) =>
-        <span key={i} className={`px-2 py-0.5 rounded-full text-xs ${chip}`}>
-              {i}
+    <div className="bg-white p-5 rounded-lg shadow-sm border border-gray-200">
+      <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
+      <p className="text-xs text-gray-400 mb-3">{subtitle}</p>
+      <div className="relative" style={{ width: '100%', height: 250 }}>
+        <ResponsiveContainer>{children as never}</ResponsiveContainer>
+        {empty &&
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <span className="px-3 py-1.5 rounded-full bg-gray-100 border border-gray-200 text-xs text-gray-600">
+              {emptyText}
             </span>
-        )}
-        </div>
-      }
+          </div>
+        }
+      </div>
     </div>);
 
 }
-function MetricCard({
+
+function Kpi({
+  icon,
   title,
   value,
+  unit,
   sub,
   accent
 
@@ -798,27 +757,61 @@ function MetricCard({
 
 
 
-}: {title: string;value: string;sub: string;accent: 'blue' | 'indigo' | 'green' | 'yellow' | 'purple' | 'red';}) {
-  const accents: Record<string, string> = {
-    blue: 'border-l-blue-500',
-    indigo: 'border-l-indigo-500',
-    green: 'border-l-green-500',
-    yellow: 'border-l-yellow-500',
-    purple: 'border-l-purple-500',
-    red: 'border-l-red-500'
+
+
+}: {icon: ReactNode;title: string;value: string;unit: string;sub: string;accent: 'blue' | 'indigo' | 'green' | 'yellow';}) {
+  const accents = {
+    blue: { border: 'border-l-blue-500', chip: 'text-blue-600 bg-blue-50' },
+    indigo: { border: 'border-l-indigo-500', chip: 'text-indigo-600 bg-indigo-50' },
+    green: { border: 'border-l-green-500', chip: 'text-green-600 bg-green-50' },
+    yellow: { border: 'border-l-yellow-500', chip: 'text-yellow-600 bg-yellow-50' }
   };
   return (
-    <div
-      className={`bg-white p-4 rounded-lg shadow-sm border border-gray-200 border-l-4 ${accents[accent]}`}>
-
-      <p className="text-xs text-gray-500">{title}</p>
-      <p className="text-lg font-bold text-gray-900 mt-1 tabular-nums">
+    <div className={`bg-white p-4 rounded-lg shadow-sm border border-gray-200 border-l-4 ${accents[accent].border}`}>
+      <div className="flex items-center justify-between">
+        <p className="text-xs text-gray-500">{title}</p>
+        <span className={`p-1.5 rounded-lg ${accents[accent].chip}`}>{icon}</span>
+      </div>
+      <p className="mt-1 text-2xl font-bold text-gray-900 tabular-nums">
         {value}
+        {unit && value !== '—' ? <span className="text-sm font-medium text-gray-500 ml-1">{unit}</span> : null}
       </p>
       <p className="text-xs text-gray-400 mt-0.5">{sub}</p>
     </div>);
 
 }
+
+function FlagList({
+  title,
+  empty,
+  items,
+  unknown,
+  tone
+
+
+
+
+
+}: {title: string;empty: string;items: string[];unknown: boolean;tone: 'red' | 'amber';}) {
+  const chip = tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800';
+  return (
+    <div>
+      <p className="text-xs text-gray-500 mb-1.5">{title}</p>
+      {unknown ?
+      <p className="text-sm text-gray-400">No reading yet</p> :
+      items.length === 0 ?
+      <p className="text-sm text-green-700 flex items-center"><CheckCircle2Icon className="h-4 w-4 mr-1.5" />{empty}</p> :
+
+      <div className="flex flex-wrap gap-2">
+          {items.map((i) =>
+        <span key={i} className={`px-2 py-0.5 rounded-full text-xs ${chip}`}>{i}</span>
+        )}
+        </div>
+      }
+    </div>);
+
+}
+
 function FormField({
   label,
   value,
@@ -832,9 +825,7 @@ function FormField({
 }: {label: string;value: string;onChange: (v: string) => void;placeholder?: string;}) {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">
-        {label}
-      </label>
+      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
       <input
         type="text"
         value={value}
