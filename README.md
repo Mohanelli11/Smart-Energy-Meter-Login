@@ -62,6 +62,8 @@ Full endpoint list: [`server/README.md`](server/README.md).
 
 The **Data Logger** screen shows readings reported by the MoTech 3-phase data logger, not generated values. Admins register a logger (which issues a one-time ingest key), a gateway forwards the logger's JSON snapshots to `POST /api/loggers/ingest`, and the screen polls the API. See [`docs/DATA_LOGGER_INTEGRATION.md`](docs/DATA_LOGGER_INTEGRATION.md).
 
+The screen also has a **Simulation** mode (toggle in its header, clearly labelled SIMULATED). It generates plausible 3-phase readings in the browser once a second and animates every graph, so the dashboard can be demonstrated without a logger or an API. Loggers added in simulation mode stay on that device and are never sent to the platform. If the API is unreachable and no mode was chosen before, the screen starts in simulation and says so; choose **Try live data** to switch back.
+
 ## Deployment
 
 1. Deploy `server/` (Node 20+) with `NODE_ENV=production`, a strong `JWT_SECRET`, HTTPS, `CORS_ORIGIN`, and `SMS_MODE=webhook` (the API refuses to start in production with unsafe settings). Set `TRUST_PROXY` to your proxy hop count.

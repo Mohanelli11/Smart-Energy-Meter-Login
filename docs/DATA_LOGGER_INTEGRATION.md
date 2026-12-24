@@ -1,6 +1,6 @@
 # Data logger integration
 
-The Data Logger section shows what the MoTech 3-phase data logger (STM32 firmware, repository `MOTECH-DATA-LOGGER`) actually reports. Nothing on that screen is generated any more.
+The Data Logger section shows what the MoTech 3-phase data logger (STM32 firmware, repository `MOTECH-DATA-LOGGER`) actually reports. Live mode shows only reported data. A separate, clearly labelled **Simulation** mode (header toggle) generates demo readings in the browser each second; it never touches the API.
 
 ```
 logger (service port / modem) -> gateway -> POST /api/loggers/ingest -> API (in-memory window) -> Data Logger screen

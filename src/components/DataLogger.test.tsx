@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoggerReading, LoggerSummary, LoggerTelemetry } from '../utils/loggerApi';
 
@@ -147,6 +147,7 @@ describe('DataLogger', () => {
   const GRAPHS = ['3-Phase Voltage', '3-Phase Current', 'Active & Reactive Power', 'Power Factor & Frequency', 'Load by Phase', 'Consumption by Hour'];
 
   it('draws every graph even when the service is unreachable, and offers a retry', async () => {
+    localStorage.setItem('motech_logger_source', 'live');
     api.listLoggers.mockRejectedValue(new Error('Cannot reach the server.'));
     render(<DataLogger isAdmin />);
     expect(await screen.findByText(/not reachable: Cannot reach the server\./)).toBeInTheDocument();
@@ -210,5 +211,75 @@ describe('DataLogger', () => {
     render(<DataLogger isAdmin={false} />);
     expect(screen.getByText('Admin Access Only')).toBeInTheDocument();
     expect(api.listLoggers).not.toHaveBeenCalled();
+  });
+
+  describe('simulation mode', () => {
+    it('switches to simulated data on its own when the service is unreachable and no choice was saved', async () => {
+      api.listLoggers.mockRejectedValue(new Error('Cannot reach the server.'));
+      render(<DataLogger isAdmin />);
+      expect(await screen.findByText(/showing SIMULATED data/)).toBeInTheDocument();
+      expect(screen.getByText('SIMULATED')).toBeInTheDocument();
+      expect(screen.queryByText(/not reachable/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Logger')).toHaveValue('SIM-0001');
+      expect(screen.getByRole('button', { name: /Add Data Logger/ })).toBeEnabled();
+      expect(screen.queryByLabelText(/Issue a new key/)).not.toBeInTheDocument();
+    });
+
+    it('refreshes the readings every second', async () => {
+      localStorage.setItem('motech_logger_source', 'sim');
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      try {
+        render(<DataLogger isAdmin />);
+        const volts = () => (screen.getByText('L1').closest('tr') as HTMLElement).textContent;
+        const first = volts();
+        expect(first).toMatch(/\d{3}\.\d/);
+        const seen = new Set([first]);
+        for (let i = 0; i < 5; i++) {
+          await act(async () => {
+            vi.advanceTimersByTime(1000);
+          });
+          seen.add(volts());
+        }
+        expect(seen.size).toBeGreaterThan(2);
+        expect(api.listLoggers).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('adds and removes a simulated logger without the API', async () => {
+      localStorage.setItem('motech_logger_source', 'sim');
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      render(<DataLogger isAdmin />);
+      fireEvent.click(screen.getByRole('button', { name: /Add Data Logger/ }));
+      fireEvent.change(screen.getByPlaceholderText('MoTech 3-Phase Logger C'), { target: { value: 'Test Logger' } });
+      fireEvent.change(screen.getByPlaceholderText('MT3PL-2026-0003'), { target: { value: 'SN-TEST-9' } });
+      fireEvent.change(screen.getByPlaceholderText('Kasarani Feeder'), { target: { value: 'Mombasa' } });
+      fireEvent.change(screen.getByPlaceholderText('+254700000000'), { target: { value: '+254711000000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Logger' }));
+      await waitFor(() => expect(screen.getByLabelText('Logger')).toHaveValue('SIM-0003'));
+      expect(api.registerLogger).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem('motech_sim_loggers') ?? '[]')).toHaveLength(3);
+      fireEvent.click(screen.getByLabelText('Delete Test Logger'));
+      await waitFor(() => expect(screen.getByLabelText('Logger')).toHaveValue('SIM-0001'));
+      expect(api.deleteLogger).not.toHaveBeenCalled();
+    });
+
+    it('lets the first logger be added from the empty dropdown', async () => {
+      localStorage.setItem('motech_logger_source', 'live');
+      api.listLoggers.mockResolvedValue([]);
+      render(<DataLogger isAdmin />);
+      const btn = await screen.findByRole('button', { name: /No loggers registered/ });
+      fireEvent.click(btn);
+      expect(screen.getByRole('heading', { name: 'Add Data Logger' })).toBeInTheDocument();
+    });
+
+    it('adds a live logger even while the service is down (shows the error from the API)', async () => {
+      localStorage.setItem('motech_logger_source', 'live');
+      api.listLoggers.mockRejectedValue(new Error('Cannot reach the server.'));
+      render(<DataLogger isAdmin />);
+      await screen.findByText(/not reachable/);
+      expect(screen.getByRole('button', { name: /Add Data Logger/ })).toBeEnabled();
+    });
   });
 });
