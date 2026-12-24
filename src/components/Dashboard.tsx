@@ -41,6 +41,7 @@ import { DataLogger } from './DataLogger';
 import { DeviceLocations } from './DeviceLocations';
 import { GetTheApp } from './GetTheApp';
 import { AppDownloadPrompt } from './AppDownloadPrompt';
+import { AppUpdateBanner } from './AppUpdateBanner';
 import { isNativeApp } from '../native/platform';
 import {
   savePrepaidMeters,
@@ -1401,6 +1402,7 @@ export function Dashboard({
         </div>
         }
         {showAppPrompt && <AppDownloadPrompt onClose={closeAppPrompt} onMore={() => { closeAppPrompt(); setActiveSection('get-app'); }} />}
+        <AppUpdateBanner />
         <main className="p-3 sm:p-6">{renderSection()}</main>
 
         {/* Copyright Footer */}

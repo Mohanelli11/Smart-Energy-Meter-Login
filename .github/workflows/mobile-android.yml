@@ -5,6 +5,11 @@ name: Build Android app
 
 on:
   workflow_dispatch:
+    inputs:
+      allow_debug_signing:
+        description: "Build with a throw-away debug key when no signing key is configured. Such an app can NEVER be updated in place: every user must uninstall first. Leave off for real releases."
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,9 +33,10 @@ jobs:
       - run: npm ci
       - run: npx cap sync android
 
-      - name: Prepare signing key (if configured)
+      - name: Prepare signing key
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ALLOW_DEBUG: ${{ inputs.allow_debug_signing }}
         run: |
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/motech.keystore"
@@ -38,8 +44,11 @@ jobs:
             echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          elif [ "$ALLOW_DEBUG" = "true" ]; then
+            echo "::warning::No signing key configured: building with a throw-away debug key. This app cannot be updated in place."
           else
-            echo "No signing key configured: building a debug-signed APK (installable, but cannot be updated later by a differently signed build)."
+            echo "::error::No signing key configured (secret ANDROID_KEYSTORE_BASE64). A build signed with a different key than the installed app is rejected by Android as 'conflicts with an existing package', so the user would have to uninstall. Create the key once with tools/android/make-keystore.sh and add the four secrets (see MOBILE-APP.md)."
+            exit 1
           fi
 
       - name: Build APK
@@ -52,6 +61,25 @@ jobs:
             ./gradlew --no-daemon assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/MOTECH-ENERGY.apk"
           fi
+
+      - name: Check this APK can update the one users already have
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          cert() { "$APKSIGNER" verify --print-certs "$1" | grep -m1 "certificate SHA-256 digest" | awk '{print $NF}'; }
+          NEW=$(cert "$RUNNER_TEMP/MOTECH-ENERGY.apk"); echo "new APK signing certificate:  $NEW"
+          if ! gh release download --repo "${{ github.repository }}" --pattern MOTECH-ENERGY.apk --dir "$RUNNER_TEMP/prev" 2>/dev/null; then
+            echo "No earlier release: nothing to be compatible with."; exit 0
+          fi
+          OLD=$(cert "$RUNNER_TEMP/prev/MOTECH-ENERGY.apk"); echo "latest published certificate: $OLD"
+          if [ "$NEW" = "$OLD" ]; then echo "Same signing certificate: installs as an in-place update."; exit 0; fi
+          if "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/prev/MOTECH-ENERGY.apk" | grep -q "CN=Android Debug"; then
+            echo "::warning::The previous release used a throw-away debug key. This is the first properly signed release, so people with the old app must uninstall ONCE. Every later update installs in place."
+            exit 0
+          fi
+          echo "::error::This APK is signed with a different key than the latest release. Android would refuse to update over it. Use the same keystore as before."
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
@@ -67,3 +95,4 @@ jobs:
           files: ${{ runner.temp }}/MOTECH-ENERGY.apk
           body: |
             MoTech Energy for Android. Download **MOTECH-ENERGY.apk**, open it and allow "Install unknown apps" if Android asks.
+            Already installed? Open the app: it offers this update by itself and installs it without uninstalling.

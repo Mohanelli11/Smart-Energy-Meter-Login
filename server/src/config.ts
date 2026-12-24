@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 export type SameSite = 'strict' | 'lax' | 'none';
@@ -35,6 +36,9 @@ export interface Config {
   smsWebhookUrl?: string;
   smsWebhookToken?: string;
   dataFile?: string;
+  /** SQLite file for logger telemetry history. Unset (tests) keeps telemetry in memory only. */
+  telemetryDbFile?: string;
+  telemetryRetentionDays: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -126,6 +130,10 @@ export function loadConfig(env: Env = process.env): Config {
     smsMode,
     smsWebhookUrl: env.SMS_WEBHOOK_URL || undefined,
     smsWebhookToken: env.SMS_WEBHOOK_TOKEN || undefined,
-    dataFile: env.DATA_FILE ?? (nodeEnv === 'test' ? undefined : 'data/store.json')
+    dataFile: env.DATA_FILE ?? (nodeEnv === 'test' ? undefined : 'data/store.json'),
+    telemetryDbFile:
+    env.TELEMETRY_DB_FILE ||
+    (nodeEnv === 'test' ? undefined : dirname(env.DATA_FILE ?? 'data/store.json') + '/telemetry.db'),
+    telemetryRetentionDays: int(env, 'TELEMETRY_RETENTION_DAYS', 30)
   };
 }

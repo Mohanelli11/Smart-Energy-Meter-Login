@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { loadConfig, type Config } from './config.js';
 import { hashPassword } from './passwords.js';
 import type { SmsProvider } from './sms.js';
+import type { TelemetryDb } from './telemetryDb.js';
 import { MemoryStore } from './store.js';
 import type { Role } from './types.js';
 
@@ -24,7 +25,7 @@ export class FakeSms implements SmsProvider {
   }
 }
 
-export async function buildTestApp(overrides: Record<string, string> = {}, opts: { sms?: boolean } = {}) {
+export async function buildTestApp(overrides: Record<string, string> = {}, opts: { sms?: boolean; telemetryDb?: TelemetryDb } = {}) {
   const config: Config = loadConfig({
     NODE_ENV: 'test',
     SCRYPT_N: '1024',
@@ -61,6 +62,6 @@ export async function buildTestApp(overrides: Record<string, string> = {}, opts:
     passwordHash: await hashPassword(METER.password, config.scryptN)
   });
 
-  const app: Express = createApp({ config, store, sms: opts.sms === false ? null : sms });
+  const app: Express = createApp({ config, store, sms: opts.sms === false ? null : sms, telemetryDb: opts.telemetryDb });
   return { app, config, store, sms };
 }

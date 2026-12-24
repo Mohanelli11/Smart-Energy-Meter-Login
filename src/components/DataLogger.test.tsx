@@ -174,6 +174,9 @@ describe('DataLogger', () => {
     await screen.findByText('Phase loss');
     fireEvent.click(screen.getByRole('button', { name: '30 min' }));
     await waitFor(() => expect(api.getTelemetry).toHaveBeenCalledWith('DL-0001', 30));
+    fireEvent.click(screen.getByRole('button', { name: '24 h' }));
+    await waitFor(() => expect(api.getTelemetry).toHaveBeenCalledWith('DL-0001', 1440));
+    expect(screen.getByText(/Volts to neutral, last 24 h/)).toBeInTheDocument();
   });
 
   it('rotates a key after confirmation and shows the new key once', async () => {
