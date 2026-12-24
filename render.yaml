@@ -1,6 +1,7 @@
 # Render Blueprint for the MoTech auth API (server/).
 # Deploy: Render dashboard -> New -> Blueprint -> select this repo.
-# A persistent disk is required because users/meters are stored in a JSON file (paid "starter" plan or higher).
+# A persistent disk is required: users/meters are stored in a JSON file and logger telemetry history in a SQLite file
+# (telemetry.db next to it, kept 30 days by default; TELEMETRY_RETENTION_DAYS / TELEMETRY_DB_FILE override). Paid "starter" plan or higher.
 services:
   - type: web
     name: motech-auth-api

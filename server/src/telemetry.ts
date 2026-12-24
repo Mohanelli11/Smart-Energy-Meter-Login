@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { TelemetryDb } from './telemetryDb.js';
 
 /**
  * Telemetry from the MoTech 3-phase data logger (STM32 firmware, `telemetry_format_json`).
@@ -112,8 +113,22 @@ export class TelemetryBuffer {
   constructor(
     private readonly maxSamples = 720,
     private readonly maxHours = 48,
-    private readonly now: () => number = Date.now
-  ) {}
+    private readonly now: () => number = Date.now,
+    private readonly db?: TelemetryDb
+  ) {
+    if (db) this.hydrate(db);
+  }
+
+  /** Refill the live window and hourly energy from durable storage after a restart. */
+  private hydrate(db: TelemetryDb): void {
+    const sinceHour = Math.floor(this.now() / HOUR) * HOUR - this.maxHours * HOUR;
+    for (const id of db.loggerIds()) {
+      const samples = db.recentSamples(id, this.maxSamples);
+      const hours = new Map<number, HourBucket>();
+      for (const h of db.hours(id, sinceHour)) hours.set(h.hourStart, { firstT: h.firstT, firstWh: h.firstWh, lastT: h.lastT, lastWh: h.lastWh });
+      this.state.set(id, { samples, hours, lastReceivedAt: db.lastReceivedAt(id) ?? 0, fw: samples.at(-1)?.fw });
+    }
+  }
 
   ingest(loggerId: string, samples: Sample[]): { accepted: number; duplicates: number } {
     const receivedAt = this.now();
@@ -124,22 +139,44 @@ export class TelemetryBuffer {
     }
     let accepted = 0;
     let duplicates = 0;
+    const fresh: StoredSample[] = [];
+    const touchedHours = new Set<number>();
     for (const s of samples) {
       const { t, clockOk } = effectiveTime(s, receivedAt);
       if (st.samples.some((x) => x.t === t && x.clockOk === clockOk)) {
         duplicates++;
         continue;
       }
-      st.samples.push({ ...s, t, clockOk });
+      const stored = { ...s, t, clockOk };
+      st.samples.push(stored);
+      fresh.push(stored);
       accepted++;
-      if (s.valid === 1) this.addEnergy(st, t, s.e_wh);
+      if (s.valid === 1) {
+        this.addEnergy(st, t, s.e_wh);
+        touchedHours.add(Math.floor(t / HOUR) * HOUR);
+      }
     }
     st.samples.sort((a, b) => a.t - b.t);
     if (st.samples.length > this.maxSamples) st.samples.splice(0, st.samples.length - this.maxSamples);
     const newest = st.samples.at(-1);
     if (newest?.fw) st.fw = newest.fw;
     st.lastReceivedAt = receivedAt;
+    this.persist(loggerId, fresh, touchedHours, st, receivedAt);
     return { accepted, duplicates };
+  }
+
+  /** Write-through. A storage failure must not lose the live reading, so it is logged and ingest still succeeds. */
+  private persist(loggerId: string, fresh: StoredSample[], hours: Set<number>, st: LoggerState, receivedAt: number): void {
+    if (!this.db || fresh.length === 0) return;
+    try {
+      this.db.insertSamples(loggerId, fresh, receivedAt);
+      for (const h of hours) {
+        const b = st.hours.get(h);
+        if (b) this.db.upsertHour(loggerId, { hourStart: h, ...b });
+      }
+    } catch (err) {
+      console.error('[telemetry] could not save to the database:', err instanceof Error ? err.message : err);
+    }
   }
 
   private addEnergy(st: LoggerState, t: number, wh: number) {
@@ -164,6 +201,7 @@ export class TelemetryBuffer {
   /** Forget everything held for a logger (used when it is deleted). */
   remove(loggerId: string): void {
     this.state.delete(loggerId);
+    this.db?.deleteLogger(loggerId);
   }
 
   lastReceivedAt(loggerId: string): number | undefined {
@@ -172,6 +210,25 @@ export class TelemetryBuffer {
 
   latest(loggerId: string): StoredSample | undefined {
     return this.state.get(loggerId)?.samples.at(-1);
+  }
+
+  /** Chart data for windows longer than the live buffer: per-bucket averages from durable storage. */
+  longSeries(loggerId: string, minutes: number, maxPoints = 240) {
+    if (!this.db) return [];
+    const bucket = Math.max(60_000, Math.ceil((minutes * 60_000) / maxPoints / 60_000) * 60_000);
+    return this.db.series(loggerId, this.now() - minutes * 60_000, bucket);
+  }
+
+  /** Highest valid active power in the window, from durable storage. */
+  longPeak(loggerId: string, minutes: number): number | null {
+    return this.db ? this.db.peakActivePowerW(loggerId, this.now() - minutes * 60_000) : null;
+  }
+
+  /** Drop raw samples older than the retention period, from storage and the live window. */
+  prune(retentionDays: number): number {
+    const cutoff = this.now() - retentionDays * 86_400_000;
+    for (const st of this.state.values()) st.samples = st.samples.filter((x) => x.t >= cutoff);
+    return this.db?.prune(cutoff) ?? 0;
   }
 
   window(loggerId: string, minutes: number): StoredSample[] {

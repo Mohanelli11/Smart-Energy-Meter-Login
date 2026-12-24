@@ -13,15 +13,18 @@ import { SessionService } from './session.js';
 import type { SmsProvider } from './sms.js';
 import type { Store } from './store.js';
 import { TelemetryBuffer } from './telemetry.js';
+import type { TelemetryDb } from './telemetryDb.js';
 import { TokenService } from './tokens.js';
 
 export interface AppDeps {
   config: Config;
   store: Store;
   sms: SmsProvider | null;
+  /** Durable telemetry history. Omit to keep telemetry in memory only (it is then lost on restart). */
+  telemetryDb?: TelemetryDb;
 }
 
-export function createApp({ config, store, sms }: AppDeps): Express {
+export function createApp({ config, store, sms, telemetryDb }: AppDeps): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
@@ -77,7 +80,19 @@ export function createApp({ config, store, sms }: AppDeps): Express {
     handler: (_req, res) => void res.status(429).json(errorBody('rate_limited', 'Too many requests.'))
   });
   app.use('/api/loggers/ingest', ingestLimiter);
-  app.use('/api/loggers', loggerRouter({ store, session, telemetry: new TelemetryBuffer() }));
+  const telemetry = new TelemetryBuffer(720, 48, Date.now, telemetryDb);
+  if (telemetryDb) {
+    const prune = () => {
+      try {
+        telemetry.prune(config.telemetryRetentionDays);
+      } catch (err) {
+        console.error('[telemetry] retention clean-up failed:', err instanceof Error ? err.message : err);
+      }
+    };
+    prune();
+    setInterval(prune, 6 * 3600_000).unref();
+  }
+  app.use('/api/loggers', loggerRouter({ store, session, telemetry }));
 
   app.use(notFound);
   app.use(errorHandler);

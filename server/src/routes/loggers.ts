@@ -11,6 +11,9 @@ import { ADMIN_ROLES, toPublicLogger, type LoggerRecord } from '../types.js';
 export const DEFAULT_OFFLINE_AFTER_SECONDS = 120;
 /** Most samples accepted in one POST (a gateway back-filling after an outage sends batches). */
 export const MAX_BATCH = 20;
+/** Windows up to this many minutes come from the live buffer; longer ones are averaged from stored history. */
+export const LIVE_WINDOW_MINUTES = 60;
+export const MAX_WINDOW_MINUTES = 1440;
 
 const digest = (secret: string) => createHash('sha256').update(secret).digest();
 
@@ -172,7 +175,8 @@ export function loggerRouter(deps: {
     try {
       const logger = await store.findLogger(String(req.params.id).toUpperCase());
       if (!logger) return void res.status(404).json(errorBody('not_found', 'Logger not found.'));
-      const minutes = Math.min(60, Math.max(1, Number(req.query.minutes) || 15));
+      const minutes = Math.min(MAX_WINDOW_MINUTES, Math.max(1, Number(req.query.minutes) || 15));
+      const long = minutes > LIVE_WINDOW_MINUTES;
       const latest = telemetry.latest(logger.id);
       const window = telemetry.window(logger.id, minutes);
       const hourly = telemetry.hourly(logger.id);
@@ -181,7 +185,7 @@ export function loggerRouter(deps: {
         logger: toPublicLogger(logger),
         ...status(logger.id),
         latest: latest ? summarise(latest) : null,
-        series: window.map((s) => ({
+        series: long ? telemetry.longSeries(logger.id, minutes) : window.map((s) => ({
           t: s.t,
           v: s.v,
           i: s.i,
@@ -192,7 +196,8 @@ export function loggerRouter(deps: {
           valid: s.valid === 1
         })),
         hourly: hourly.map((h) => ({ hourStart: h.hourStart, kWh: h.kWh })),
-        peakActivePowerW: peak(window),
+        peakActivePowerW: long ? telemetry.longPeak(logger.id, minutes) : peak(window),
+        resolutionSeconds: long ? Math.max(60, Math.ceil((minutes * 60) / 240 / 60) * 60) : null,
         // Sum of the hours that could be derived; null when none could. Not a midnight-to-midnight total.
         last24hKWh: known.length ? Math.round(known.reduce((a, h) => a + (h.kWh as number), 0) * 1000) / 1000 : null
       });

@@ -38,7 +38,7 @@ The firmware does **not** measure THD, voltage dips or swells, so the screen doe
 * **Time:** the logger's clock (`ts`) is used when it is within 7 days in the past and 5 minutes in the future of the server clock. Otherwise (clock unset or wrong) the sample is filed under the time the server received it and the screen says so.
 * **Back-fill:** samples may arrive late and out of order; the server sorts them and ignores duplicates, so a gateway can safely re-send after an outage.
 * **Hourly consumption** is derived from the logger's energy counter. An hour without readings, or where the counter goes backwards, is left empty rather than estimated. "Energy, last 24 h" sums only the hours that could be derived.
-* **Retention:** the API keeps about 720 recent samples and 48 hours of hourly energy per logger **in memory**; a restart clears it (registered loggers persist with the store). For history beyond that, put a time-series database behind the ingest endpoint (Store interface in `server/src/store.ts`).
+* **Retention:** readings are saved to SQLite (`telemetry.db`, next to `DATA_FILE`, so on Render on the persistent disk) and survive restarts; the live buffer (about 720 samples) and 48 h of hourly energy are reloaded at startup. Raw samples are kept `TELEMETRY_RETENTION_DAYS` (default 30), hourly energy readings longer. Set `TELEMETRY_DB_FILE` to move the file. If saving fails (disk full) live readings still work and the error is logged. Back up the disk. The Data Logger screen offers 5 min to 60 min windows at full resolution and 6 h / 24 h windows as averages of valid readings (about 240 points).
 * **Not for billing:** these are monitoring readings. No accuracy class or compliance is claimed here.
 
 ## Security
@@ -47,5 +47,5 @@ Ingest requires the per-logger key (constant-time compare), accepts only a stric
 
 ## Not done yet
 
-* Persistent history, and customer-facing views.
+* Customer-facing views, history beyond 24 h on screen, and a database server for many loggers (SQLite on one disk is fine for a pilot and tens of loggers).
 * The logger's modem or gateway firmware (the service-port JSON is what exists today).

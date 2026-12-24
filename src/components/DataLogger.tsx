@@ -51,7 +51,9 @@ interface DataLoggerProps {
 
 const LIST_REFRESH_MS = 10_000;
 const TELEMETRY_REFRESH_MS = 3_000;
-const RANGES = [5, 15, 30, 60] as const;
+/** Chart windows in minutes. Up to 60 are live readings; longer ones are averages of stored history. */
+const RANGES = [5, 15, 30, 60, 360, 1440] as const;
+const rangeLabel = (m: number) => m >= 60 ? `${m / 60} h` : `${m} min`;
 const PHASE_COLORS = { L1: '#2563eb', L2: '#16a34a', L3: '#9333ea' } as const;
 const NOMINAL_V = 240;
 
@@ -348,7 +350,7 @@ function DataLoggerPanel() {
               aria-pressed={minutes === r}
               className={`px-2.5 py-1 text-xs rounded-md border ${minutes === r ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
 
-                {r} min
+                {rangeLabel(r)}
               </button>
             )}
           </div>
@@ -529,7 +531,7 @@ function DataLoggerPanel() {
 
       {/* Graphs: every one is always drawn, with an overlay when there is nothing to plot */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <ChartCard title="3-Phase Voltage" subtitle={`Volts to neutral, last ${minutes} min · dashed line = ${NOMINAL_V} V nominal, when in range`} empty={series.length === 0} emptyText={emptyChart}>
+        <ChartCard title="3-Phase Voltage" subtitle={`Volts to neutral, last ${rangeLabel(minutes)} · dashed line = ${NOMINAL_V} V nominal, when in range`} empty={series.length === 0} emptyText={emptyChart}>
           <LineChart data={series}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
             <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
@@ -543,7 +545,7 @@ function DataLoggerPanel() {
           </LineChart>
         </ChartCard>
 
-        <ChartCard title="3-Phase Current" subtitle={`Amps RMS, last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+        <ChartCard title="3-Phase Current" subtitle={`Amps RMS, last ${rangeLabel(minutes)}`} empty={series.length === 0} emptyText={emptyChart}>
           <LineChart data={series}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
             <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
@@ -556,7 +558,7 @@ function DataLoggerPanel() {
           </LineChart>
         </ChartCard>
 
-        <ChartCard title="Active & Reactive Power" subtitle={`Total, last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+        <ChartCard title="Active & Reactive Power" subtitle={`Total, last ${rangeLabel(minutes)}`} empty={series.length === 0} emptyText={emptyChart}>
           <AreaChart data={series}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
             <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
@@ -568,7 +570,7 @@ function DataLoggerPanel() {
           </AreaChart>
         </ChartCard>
 
-        <ChartCard title="Power Factor & Frequency" subtitle={`Power factor (left), frequency Hz (right), last ${minutes} min`} empty={series.length === 0} emptyText={emptyChart}>
+        <ChartCard title="Power Factor & Frequency" subtitle={`Power factor (left), frequency Hz (right), last ${rangeLabel(minutes)}`} empty={series.length === 0} emptyText={emptyChart}>
           <LineChart data={series}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
             <XAxis dataKey="t" tick={{ fontSize: 11 }} minTickGap={32} />
