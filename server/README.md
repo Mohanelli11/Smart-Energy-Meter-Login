@@ -29,6 +29,8 @@ All routes are under `/api`. Errors always look like `{ "error": { "code", "mess
 | `GET /loggers` | admin | Registered data loggers with online status and latest reading |
 | `POST /loggers` `{name,serialNumber,location,gsmNumber,latitude?,longitude?}` | admin | Register a logger; returns its ingest key **once** |
 | `GET /loggers/:id/telemetry?minutes=` | admin | Latest reading, recent series, hourly energy, alarms and self-test flags |
+| `POST /loggers/:id/rotate-key` | admin | Issue a new ingest key (shown once); the old key stops working at once |
+| `DELETE /loggers/:id` (JSON body `{}`) | admin | Delete a logger: key revoked, held readings discarded |
 | `POST /loggers/ingest` (one snapshot or up to 20) | `Authorization: Bearer <ingest key>` | Device endpoint: the logger gateway posts its JSON snapshots |
 | `GET /health` | - | Liveness |
 

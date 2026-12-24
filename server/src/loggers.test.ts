@@ -83,6 +83,7 @@ describe('telemetry ingest', () => {
     expect(t.body.online).toBe(true);
     expect(t.body.latest).toMatchObject({ voltage: [231.2, 229.8, 232.5], activePowerW: 8100, powerFactor: 0.983, frequencyHz: 50.01, alarms: [], health: [] });
     expect(t.body.series).toHaveLength(1);
+    expect(t.body.series[0]).toMatchObject({ powerFactor: 0.983, frequencyHz: 50.01, reactivePowerVar: 1500 });
     expect(t.body.peakActivePowerW).toBe(8100);
   });
 
@@ -132,6 +133,46 @@ describe('telemetry ingest', () => {
     expect(t.body.latest.health).toEqual(['Voltage input clipping', 'Current input clipping']);
     expect(t.body.latest.valid).toBe(false);
     expect(t.body.peakActivePowerW).toBeNull();
+  });
+});
+
+describe('key rotation and deletion', () => {
+  const post = (app: Parameters<typeof request>[0], key: string) =>
+    request(app).post('/api/loggers/ingest').set('Authorization', `Bearer ${key}`).send(sample());
+
+  it('rotating a key invalidates the old one at once and the new one works', async () => {
+    const { app, admin, id, key } = await registered();
+    expect((await post(app, key)).status).toBe(202);
+    const res = await admin.post(`/api/loggers/${id}/rotate-key`).set(json);
+    expect(res.status).toBe(200);
+    expect(res.body.ingestKey).toMatch(/^DL-0001\./);
+    expect(res.body.ingestKey).not.toBe(key);
+    expect(JSON.stringify(res.body)).not.toContain('Digest');
+    expect((await post(app, key)).status).toBe(401);
+    expect((await post(app, res.body.ingestKey)).status).toBe(202);
+  });
+
+  it('deleting a logger revokes its key, drops its data and frees the serial number', async () => {
+    const { app, admin, id, key } = await registered();
+    await post(app, key);
+    expect((await admin.delete(`/api/loggers/${id}`).set(json).send({})).status).toBe(204);
+    expect((await post(app, key)).status).toBe(401);
+    expect((await admin.get(`/api/loggers/${id}/telemetry`)).status).toBe(404);
+    expect((await admin.get('/api/loggers')).body.loggers).toEqual([]);
+    expect((await admin.delete(`/api/loggers/${id}`).set(json).send({})).status).toBe(404);
+    const again = await admin.post('/api/loggers').set(json).send(logger);
+    expect(again.status).toBe(201);
+    // A re-registered logger must not inherit the deleted one's readings.
+    expect((await admin.get(`/api/loggers/${again.body.logger.id}/telemetry`)).body.latest).toBeNull();
+  });
+
+  it('is admin-only and 404s unknown loggers', async () => {
+    const { app, admin, id } = await registered();
+    const engineer = await adminAgent(app, STAFF);
+    expect((await engineer.post(`/api/loggers/${id}/rotate-key`).set(json)).status).toBe(403);
+    expect((await engineer.delete(`/api/loggers/${id}`).set(json).send({})).status).toBe(403);
+    expect((await request(app).delete(`/api/loggers/${id}`).set(json).send({})).status).toBe(401);
+    expect((await admin.post('/api/loggers/DL-0999/rotate-key').set(json)).status).toBe(404);
   });
 });
 

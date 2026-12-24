@@ -38,7 +38,7 @@ export function createApp({ config, store, sms }: AppDeps): Express {
     cors({
       origin: config.allowedOrigins,
       credentials: true,
-      methods: ['GET', 'POST'],
+      methods: ['GET', 'POST', 'DELETE'],
       allowedHeaders: ['Content-Type']
     })
   );
