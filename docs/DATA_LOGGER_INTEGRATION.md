@@ -49,3 +49,14 @@ Ingest requires the per-logger key (constant-time compare), accepts only a stric
 
 * Customer-facing views, history beyond 24 h on screen, and a database server for many loggers (SQLite on one disk is fine for a pilot and tens of loggers).
 * The logger's modem or gateway firmware (the service-port JSON is what exists today).
+
+## Making the live screen reachable (checklist)
+
+The screen reads `<VITE_API_BASE_URL>/loggers`. "The data logger service is not reachable" means nothing answers at that address, usually because the API was never deployed there.
+
+1. Deploy `server/` on Render from `render.yaml` (needs a paid plan and the persistent disk). Add the custom domain `api.motechenergyembedded.com` and its DNS CNAME. Check that `https://api.motechenergyembedded.com/api/health` answers.
+2. Create the first admin in the Render shell with `npm run seed` (`ADMIN_EMAIL`, `ADMIN_PHONE`), and set `CORS_ORIGIN` to the dashboard origin.
+3. In `.github/workflows/pages.yml` remove `VITE_DEMO_MODE: "true"` and redeploy the dashboard. The demo sign-in is browser-only and has no API session, so the logger endpoints refuse it.
+4. Sign in as that admin, register the logger, and start `tools/logger-gateway` with the issued key.
+
+Until then, use the **Simulation** toggle.
