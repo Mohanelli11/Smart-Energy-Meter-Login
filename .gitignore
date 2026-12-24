@@ -33,3 +33,7 @@ server/data/
 *.njsproj
 *.sln
 *.sw?
+
+# Android signing keys must never be committed
+*.keystore
+*.jks
